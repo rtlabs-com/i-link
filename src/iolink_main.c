@@ -83,6 +83,12 @@ typedef struct iolink_m
       uint8_t data_len,
       const uint8_t * data);
 
+   /* PHY status callback */
+   void (*cb_phy) (
+      uint8_t portnumber,
+      void * arg,
+      iolink_phy_status_t status);
+
    uint8_t port_cnt;
    struct iolink_port ports[];
 } iolink_m_t;
@@ -116,8 +122,6 @@ static iolink_error_t portnumber_to_iolinkport (
    uint8_t portnumber,
    iolink_port_t ** port)
 {
-   uint8_t port_index = portnumber - 1;
-
    *port = NULL;
 
    if (the_master == NULL)
@@ -125,12 +129,12 @@ static iolink_error_t portnumber_to_iolinkport (
       return IOLINK_ERROR_STATE_INVALID;
    }
 
-   if ((portnumber == 0) || (port_index > the_master->port_cnt))
+   if ((portnumber == 0) || (portnumber > the_master->port_cnt))
    {
-      return IOLINK_ERROR_PARAMETER_CONFLICT;
+      return IOLINK_ERROR_PORT_NUM_INVALID;
    }
 
-   *port = &the_master->ports[port_index];
+   *port = &the_master->ports[portnumber - 1];
 
    return IOLINK_ERROR_NONE;
 }
@@ -172,6 +176,18 @@ static void iolink_main (void * arg)
 
       switch (job->type)
       {
+      case IOLINK_JOB_PHY_EVENT:
+         if (master->cb_phy)
+         {
+            master->cb_phy (
+               iolink_get_portnumber (job->port),
+               master->cb_arg,
+               job->phy_event.status);
+         }
+         job->type     = IOLINK_JOB_NONE;
+         job->callback = NULL;
+         os_mbox_post (master->mbox_avail, job, 0);
+         break;
       case IOLINK_JOB_PD_EVENT:
          if (master->cb_pd)
          {
@@ -230,6 +246,7 @@ static void iolink_main (void * arg)
       case IOLINK_JOB_SMI_DEVICE_WRITE:
       case IOLINK_JOB_SMI_PARAM_READ:
       case IOLINK_JOB_SMI_PARAM_WRITE:
+      case IOLINK_JOB_SMI_DSTO_PARSERV:
          if (job->callback)
          {
             job->callback (job);
@@ -336,6 +353,25 @@ bool iolink_post_job_pd_event (
    return res;
 }
 
+bool iolink_post_job_phy_event (
+   iolink_port_t * port,
+   uint32_t timeout,
+   iolink_phy_status_t status)
+{
+   iolink_job_t * job;
+
+   os_mbox_fetch (port->master->mbox_avail, (void **)&job, OS_WAIT_FOREVER);
+
+   job->port              = port;
+   job->type              = IOLINK_JOB_PHY_EVENT;
+   job->phy_event.status  = status;
+
+   bool res = os_mbox_post (port->master->mbox, job, timeout);
+   CC_ASSERT (!res); // TODO how to handle this!?!
+
+   return res;
+}
+
 void iolink_smi_cnf (
    iolink_port_t * port,
    iolink_arg_block_id_t ref_arg_block_id,
@@ -397,14 +433,12 @@ void iolink_smi_joberror_ind (
 
 iolink_port_t * iolink_get_port (iolink_m_t * master, uint8_t portnumber)
 {
-   uint8_t port_index = portnumber - 1;
-
-   if ((portnumber == 0) || (port_index > master->port_cnt))
+   if ((portnumber == 0) || (portnumber > master->port_cnt))
    {
       return NULL;
    }
 
-   return &master->ports[port_index];
+   return &master->ports[portnumber - 1];
 }
 
 uint8_t iolink_get_portnumber (iolink_port_t * port)
@@ -501,6 +535,7 @@ iolink_m_t * iolink_m_init (const iolink_m_cfg_t * m_cfg)
    master->cb_arg   = m_cfg->cb_arg;
    master->cb_smi   = m_cfg->cb_smi;
    master->cb_pd    = m_cfg->cb_pd;
+   master->cb_phy    = m_cfg->cb_phy;
 
    for (i = 0; i < master->port_cnt; i++)
    {
@@ -513,7 +548,7 @@ iolink_m_t * iolink_m_init (const iolink_m_cfg_t * m_cfg)
       port->portnumber = i + 1;
 
       iolink_pl_init (port, port_cfg->drv, port_cfg->arg);
-      iolink_sm_init (port);
+      iolink_sm_init (port, port_cfg->mincycle);
       iolink_al_init (port);
       iolink_cm_init (port);
       iolink_ds_init (port);
@@ -791,4 +826,18 @@ iolink_error_t SMI_ParServToDS_req (
       arg_block_len,
       arg_block,
       ds_SMI_ParServToDS_req);
+}
+
+iolink_error_t SMI_DSToParServ_req (
+   uint8_t portnumber,
+   iolink_arg_block_id_t exp_arg_block_id,
+   uint16_t arg_block_len,
+   arg_block_t * arg_block)
+{
+   return SMI_common_req (
+      portnumber,
+      exp_arg_block_id,
+      arg_block_len,
+      arg_block,
+      ds_SMI_DSToParServ_req);
 }

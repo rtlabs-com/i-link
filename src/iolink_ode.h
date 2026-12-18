@@ -37,11 +37,34 @@ typedef enum iolink_ode_state
    ODE_STATE_LAST
 } iolink_ode_state_t;
 
+#define IOLINK_SMI_PARAM_BATCH_MAX_ENTRIES 255
+
+typedef struct iolink_ode_batch_entry
+{
+   uint16_t index;
+   uint8_t subindex;
+   uint8_t data_len;
+   iolink_smi_errortypes_t errortype;
+} iolink_ode_batch_entry_t;
+
+typedef struct iolink_ode_batch_ctx
+{
+   bool active;
+   bool result_ready;
+   uint8_t count;
+   uint8_t pos;
+   iolink_arg_block_id_t ref_arg_block_id;
+   uint16_t response_len;
+   dev_par_batch_entry_t * write_ptr;
+   iolink_ode_batch_entry_t entries[IOLINK_SMI_PARAM_BATCH_MAX_ENTRIES];
+} iolink_ode_batch_ctx_t;
+
 typedef struct iolink_ode_port
 {
    iolink_ode_state_t state;
    iolink_smi_service_req_t smi_req;
    iolink_job_t * job_smi_req_busy;
+   iolink_ode_batch_ctx_t batch;
 } iolink_ode_port_t;
 
 void iolink_ode_init (iolink_port_t * port);

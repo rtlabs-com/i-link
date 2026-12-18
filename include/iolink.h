@@ -29,6 +29,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <assert.h>
+#include <stddef.h>
 #include "iolink_options.h"
 
 #ifdef __cplusplus
@@ -48,8 +49,28 @@ extern "C" {
 typedef struct iolink_m_cfg iolink_m_cfg_t;
 typedef struct iolink_m iolink_m_t;
 typedef uint8_t iolink_port_qualifier_info_t; //!< Port Qualifier Information
-                                              //!< (PQI)
-typedef uint8_t iolink_port_quality_info_t;   //!< Port Quality Information
+                                              //!< (PQI), see
+                                              //!< IOLINK_PORT_QUALIFIER_INFO_*
+typedef uint8_t iolink_port_quality_info_t;   //!< Port Quality Information,
+                                              //!< see IOLINK_PORT_QUALITY_INFO_*
+
+/**
+ * IO-Link PHY status events
+ */
+typedef enum
+{
+   /* Overtemperature condition */
+   IOLINK_PHY_STATUS_THERMAL_SHUTDOWN,
+
+   /* Elevated temperature condition */
+   IOLINK_PHY_STATUS_TEMPERATURE_WARNING,
+
+   /* Undervoltage condition (Vcc falls below 9V) */
+   IOLINK_PHY_STATUS_UNDERVOLTAGE_LOCKOUT ,
+
+   /* Supply voltage warning (Vcc falls below 18V) */
+   IOLINK_PHY_STATUS_SUPPLY_VOLTAGE_WARNING,
+} iolink_phy_status_t;
 
 /**
  * IO-Link PL modes
@@ -88,6 +109,7 @@ typedef enum
    IOLINK_ERROR_STATE_INVALID,
    IOLINK_ERROR_OUT_OF_MEMORY,
    IOLINK_ERROR_PARAMETER_CONFLICT,
+   IOLINK_ERROR_PORT_NUM_INVALID,
    IOLINK_ERROR_STATE_CONFLICT,
 } iolink_error_t;
 
@@ -113,7 +135,7 @@ typedef enum CC_PACKED iolink_arg_block_id
    IOLINK_ARG_BLOCK_ID_OD_RD               = 0x3001,
    IOLINK_ARG_BLOCK_ID_DS_DATA             = 0x7000,
    IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT         = 0x7001,
-   IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST    = 0x7002,
+   IOLINK_ARG_BLOCK_ID_INDEX_LIST          = 0x7002,
    IOLINK_ARG_BLOCK_ID_PORT_POWER          = 0x7003,
    IOLINK_ARG_BLOCK_ID_PORT_CFG_LIST       = 0x8000,
    IOLINK_ARG_BLOCK_ID_FS_PORT_CFG_LIST    = 0x8100,
@@ -240,33 +262,22 @@ typedef enum CC_PACKED iolink_port_status_info
 } iolink_port_status_info_t;
 CC_PACKED_END
 
-/* Port Quality Info bits, iolink_port_quality_info_t */
-/* PDIn bit0 */
-#define IOLINK_PORT_QUALITY_INFO_BIT     0
-#define IOLINK_PORT_QUALITY_INFO_VALID   0
-#define IOLINK_PORT_QUALITY_INFO_INVALID BIT (IOLINK_PORT_QUALITY_INFO_BIT)
-/* PDOut bit1 */
-#define IOLINK_PORT_QUALITY_INFO_PDO_BIT   1
-#define IOLINK_PORT_QUALITY_INFO_PDO_VALID 0
-#define IOLINK_PORT_QUALITY_INFO_PDO_INVALID                                   \
-   BIT (IOLINK_PORT_QUALITY_INFO_PDO_BIT)
+/*
+ * Port Quality Info bit masks, iolink_port_quality_info_t.
+ * Sent as one byte in the SMI PortStatusList ArgBlock. A set bit means
+ * the corresponding process data is invalid.
+ */
+#define IOLINK_PORT_QUALITY_INFO_INVALID       BIT (0) //!< PDIn invalid
+#define IOLINK_PORT_QUALITY_INFO_PDOUT_INVALID BIT (1) //!< PDOut invalid
 
-/* Port Qualifier Information bits, iolink_port_qualifier_info_t */
-/* DevCom bit5 */
-#define IOLINK_PORT_QUALIFIER_INFO_COM_BIT   5
-#define IOLINK_PORT_QUALIFIER_INFO_COM_VALID 0
-#define IOLINK_PORT_QUALIFIER_INFO_COM_INVALID                                 \
-   BIT (IOLINK_PORT_QUALIFIER_INFO_COM_BIT)
-/* DevErr bit6 */
-#define IOLINK_PORT_QUALIFIER_INFO_ERR_BIT   6
-#define IOLINK_PORT_QUALIFIER_INFO_ERR_VALID 0
-#define IOLINK_PORT_QUALIFIER_INFO_ERR_INVALID                                 \
-   BIT (IOLINK_PORT_QUALIFIER_INFO_ERR_BIT)
-/* PQ bit7 */
-#define IOLINK_PORT_QUALIFIER_INFO_PQ_BIT   7
-#define IOLINK_PORT_QUALIFIER_INFO_PQ_VALID 0
-#define IOLINK_PORT_QUALIFIER_INFO_PQ_INVALID                                  \
-   BIT (IOLINK_PORT_QUALIFIER_INFO_PQ_BIT) //!< Port Qualifier bit in QPI
+/*
+ * Port Qualifier Information (PQI) bit masks, iolink_port_qualifier_info_t.
+ * Sent as one byte in the SMI PDIn and PDInOut ArgBlocks. Bits 0-4 are
+ * reserved.
+ */
+#define IOLINK_PORT_QUALIFIER_INFO_DEV_COM BIT (5) //!< Device communicating
+#define IOLINK_PORT_QUALIFIER_INFO_DEV_ERR BIT (6) //!< Device error/warning
+#define IOLINK_PORT_QUALIFIER_INFO_PQ      BIT (7) //!< Process data valid
 
 /**
  * Transmission rates
@@ -436,6 +447,40 @@ typedef struct CC_PACKED arg_block_od
 CC_PACKED_END
 
 CC_PACKED_BEGIN
+typedef struct CC_PACKED index_list_entry
+{
+   uint16_t index;
+   uint8_t subindex;
+} index_list_entry_t;
+CC_PACKED_END
+
+CC_PACKED_BEGIN
+typedef struct CC_PACKED arg_block_index_list
+{
+   arg_block_t arg_block; // IOLINK_ARG_BLOCK_ID_INDEX_LIST
+   index_list_entry_t entries[];
+} arg_block_index_list_t;
+CC_PACKED_END
+
+CC_PACKED_BEGIN
+typedef struct CC_PACKED dev_par_batch_entry
+{
+   uint16_t index;
+   uint8_t subindex;
+   uint8_t length;
+   uint8_t data[];
+} dev_par_batch_entry_t;
+CC_PACKED_END
+
+CC_PACKED_BEGIN
+typedef struct CC_PACKED arg_block_dev_par_batch
+{
+   arg_block_t arg_block; // IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT
+   dev_par_batch_entry_t entries[];
+} arg_block_dev_par_batch_t;
+CC_PACKED_END
+
+CC_PACKED_BEGIN
 typedef struct CC_PACKED arg_block_ds_data
 {
    arg_block_t arg_block; // IOLINK_ARG_BLOCK_ID_DS_DATA
@@ -457,8 +502,6 @@ typedef struct CC_PACKED portconfiglist
    uint8_t port_cycle_time;
    uint16_t vendorid;
    uint32_t deviceid;
-   uint8_t in_buffer_len;
-   uint8_t out_buffer_len;
 } portconfiglist_t;
 CC_PACKED_END
 
@@ -486,7 +529,8 @@ typedef struct CC_PACKED arg_block_portstatuslist
    uint8_t revision_id;
    iolink_transmission_rate_t transmission_rate;
    uint8_t master_cycle_time;
-   uint8_t reserved;
+   uint8_t pd_in_len;
+   uint8_t pd_out_len;
    uint16_t vendorid;
    uint32_t deviceid;
    uint8_t number_of_diags;
@@ -562,13 +606,13 @@ static_assert (
 static_assert (sizeof (arg_block_od_t) == 5, "");
 static_assert (sizeof (arg_block_ds_data_t) == 2 + 12, "");
 
-static_assert (sizeof (portconfiglist_t) == 12, "");
+static_assert (sizeof (portconfiglist_t) == 10, "");
 static_assert (
    sizeof (arg_block_portconfiglist_t) == 2 + sizeof (portconfiglist_t),
    "");
 
 static_assert (
-   sizeof (arg_block_portstatuslist_t) == sizeof (diag_entry_t *) + 15,
+   sizeof (arg_block_portstatuslist_t) == sizeof (diag_entry_t *) + 16,
    "");
 static_assert (sizeof (arg_block_devevent_t) == 3 + sizeof (diag_entry_t) * 6, "");
 static_assert (sizeof (arg_block_portevent_t) == 5, "");
@@ -591,6 +635,10 @@ typedef struct iolink_port_cfg
 
    /** User argument */
    void * arg;
+
+   /** Minimum cycle time enforced by the master hardware/platform, or 0 if
+    *  none */
+   uint8_t mincycle;
 } iolink_port_cfg_t;
 
 /** IO-Link master stack configuration */
@@ -613,6 +661,12 @@ typedef struct iolink_m_cfg
       void * arg,
       uint8_t data_len,
       const uint8_t * data);
+
+   /* PHY status callback */
+   void (*cb_phy) (
+      uint8_t portnumber,
+      void * arg,
+      iolink_phy_status_t status);
 
    /** Number of connected IO-Link ports */
    uint8_t port_cnt;

@@ -38,7 +38,7 @@
  *
  */
 
-static iolink_port_qualifier_info_t pde_port_quality_to_qualifier (
+static iolink_port_qualifier_info_t pde_get_port_qualifier_info (
    iolink_port_t * port);
 static iolink_port_status_info_t pde_get_port_status_info (
    iolink_port_t * port);
@@ -52,14 +52,12 @@ static iolink_error_t pde_check_smi_req (
    uint8_t exp_arg_block_len_min,
    uint8_t exp_arg_block_len_max);
 
-static iolink_port_qualifier_info_t pde_port_quality_to_qualifier (
+static iolink_port_qualifier_info_t pde_get_port_qualifier_info (
    iolink_port_t * port)
 {
    iolink_port_info_t * port_info = iolink_get_port_info (port);
 
-   return (port_info->port_quality_info & IOLINK_PORT_QUALITY_INFO_INVALID)
-             ? IOLINK_PORT_QUALIFIER_INFO_PQ_INVALID
-             : IOLINK_PORT_QUALIFIER_INFO_PQ_VALID;
+   return port_info->port_qualifier_info;
 }
 
 static iolink_port_status_info_t pde_get_port_status_info (
@@ -163,14 +161,26 @@ iolink_error_t AL_Control_ind (iolink_port_t * port, iolink_controlcode_t contro
       port_info->port_quality_info |= IOLINK_PORT_QUALITY_INFO_INVALID;
       break;
    case IOLINK_CONTROLCODE_PDOUTVALID:
-      port_info->port_quality_info &= ~IOLINK_PORT_QUALITY_INFO_PDO_INVALID;
+      port_info->port_quality_info &= ~IOLINK_PORT_QUALITY_INFO_PDOUT_INVALID;
       break;
    case IOLINK_CONTROLCODE_PDOUTINVALID:
-      port_info->port_quality_info |= IOLINK_PORT_QUALITY_INFO_PDO_INVALID;
+      port_info->port_quality_info |= IOLINK_PORT_QUALITY_INFO_PDOUT_INVALID;
       break;
    default:
       CC_ASSERT (0);
       break;
+   }
+
+   /* PQ is only valid if both PDIn and PDOut are valid. */
+   if ((port_info->port_quality_info &
+        (IOLINK_PORT_QUALITY_INFO_INVALID |
+         IOLINK_PORT_QUALITY_INFO_PDOUT_INVALID)) == 0)
+   {
+      port_info->port_qualifier_info |= IOLINK_PORT_QUALIFIER_INFO_PQ;
+   }
+   else
+   {
+      port_info->port_qualifier_info &= ~IOLINK_PORT_QUALIFIER_INFO_PQ;
    }
 
    return IOLINK_ERROR_NONE;
@@ -213,7 +223,7 @@ iolink_error_t pde_SMI_PDIn_req (
    }
    else
    {
-      arg_block_pdin.h.port_qualifier_info = pde_port_quality_to_qualifier (port);
+      arg_block_pdin.h.port_qualifier_info = pde_get_port_qualifier_info (port);
       error = AL_GetInput_req (port, &pdin_len, arg_block_pdin.data);
 
       if (error != IOLINK_ERROR_NONE)
@@ -345,7 +355,7 @@ iolink_error_t pde_SMI_PDInOut_req (
 
          memset (&arg_block_pdinout, 0, sizeof (arg_block_pdinout_t));
          arg_block_pdinout.h.port_qualifier_info =
-            pde_port_quality_to_qualifier (port);
+            pde_get_port_qualifier_info (port);
          arg_block_pdinout.h.oe = pde->output_enable;
 
          error = AL_GetInputOutput_req (port, &pdlen, arg_block_pdinout.data);

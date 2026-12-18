@@ -1365,3 +1365,255 @@ TEST_F (SMTest, SM_SetPortConfig_DIDO)
    sm_trans_16 (port, true);
    EXPECT_EQ (SM_STATE_DIDO, sm_get_state (port));
 }
+
+// Cycle time calculation (min cycle time per M-sequence type)
+//
+// Expected values are derived by hand from the IO-Link spec (eq. A.6 with
+// maximum bounds, t_M-sequence = 12*m + 14*n + 6 T_BIT) and the Table B.3
+// encoding, rounded up to the next representable cycle time.
+
+struct cycletime_result
+{
+   uint8_t operate;
+   uint8_t preoperate;
+   uint8_t real;
+};
+
+static cycletime_result sm_run_startup_cycletime (
+   iolink_port_t * port,
+   iolink_mhmode_t comrate,
+   uint8_t cfg_cycletime)
+{
+   iolink_sm_port_t * sm             = iolink_get_sm_ctx (port);
+   iolink_smp_parameterlist_t paraml = {};
+
+   paraml.inspectionlevel = IOLINK_INSPECTIONLEVEL_NO_CHECK;
+   paraml.cycletime       = cfg_cycletime;
+   paraml.revisionid      = IOL_DIR_PARAM_REV_V11;
+   paraml.mode            = IOLINK_SMTARGET_MODE_AUTOCOM;
+
+   EXPECT_EQ (IOLINK_ERROR_NONE, SM_SetPortConfig_req (port, &paraml));
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   DL_Mode_ind_baud (port, comrate);
+   DL_Mode_ind (port, IOLINK_MHMODE_STARTUP);
+   mock_iolink_job.callback (&mock_iolink_job);
+   sm_verify_readcomparameters (port);
+
+   return {
+      sm->mode_v1_operate.time,
+      sm->mode_v1_preoperate.time,
+      sm->real_paramlist.cycletime};
+}
+
+TEST_F (SMTest, cycletime_type0_com1)
+{
+   // 58 T_BIT at 4800 bit/s = 12.08 ms -> 12.4 ms (base 01, mult 15)
+   // Recovery time 100 T_BIT (Table A.8) = 20.83 ms -> 21.2 ms (0x65)
+   mock_iolink_min_cycletime = 0;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM1, 0);
+
+   EXPECT_EQ (0x4F, r.operate);
+   EXPECT_EQ (0x65, r.preoperate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_type0_com2)
+{
+   // 58 T_BIT at 38400 bit/s = 1.51 ms -> 1.6 ms (base 00)
+   // Recovery time 100 T_BIT (Table A.8) = 2.60 ms -> 2.7 ms (base 00)
+   mock_iolink_min_cycletime = 0;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM2, 0);
+
+   EXPECT_EQ (16, r.operate);
+   EXPECT_EQ (27, r.preoperate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_type0_com3)
+{
+   // 58 T_BIT at 230400 bit/s = 0.25 ms -> 0.4 ms (base 00 minimum, Table B.3)
+   // Recovery time 100 T_BIT (Table A.8) = 0.43 ms -> 0.5 ms (base 00)
+   mock_iolink_min_cycletime = 0;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM3, 0);
+
+   EXPECT_EQ (4, r.operate);
+   EXPECT_EQ (5, r.preoperate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_type2_1_depends_on_process_data)
+{
+   // 8 bit PDIn -> M-sequence TYPE_2_1 (1 octet PDIn, 1 octet OD)
+   // read: m=2, n=3 -> 72 T_BIT, write: m=3, n=2 -> 70 T_BIT
+   // 72 T_BIT at 38400 bit/s = 1.875 ms -> 1.9 ms (base 00)
+   mock_iolink_min_cycletime = 0;
+   mock_iolink_pdi           = 8;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM2, 0);
+
+   EXPECT_EQ (19, r.operate);
+   // PREOPERATE is not affected by process data
+   EXPECT_EQ (27, r.preoperate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_device_mincycle_dominates)
+{
+   // Device cannot run faster than 0x50 (6.4 + 0.4 * 16 = 12.8 ms)
+   mock_iolink_min_cycletime = 0x50;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM3, 0);
+
+   EXPECT_EQ (0x50, r.operate);
+   // Recovery time only depends on M-sequence type and master
+   EXPECT_EQ (5, r.preoperate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_configured_dominates)
+{
+   mock_iolink_min_cycletime = 0;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM3, 0x30);
+
+   EXPECT_EQ (0x30, r.operate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_configured_below_mseq_limit_is_raised)
+{
+   // Requested 1.0 ms is not achievable at COM2 (needs 1.6 ms)
+   mock_iolink_min_cycletime = 0;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM2, 10);
+
+   EXPECT_EQ (16, r.operate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_master_mincycle_dominates)
+{
+   iolink_sm_port_t * sm = iolink_get_sm_ctx (port);
+
+   // Hardware limit of 32 ms (base 10, mult 0) above device and M-sequence
+   sm->master_mincycle       = 0x80;
+   mock_iolink_min_cycletime = 0x50;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM3, 0);
+
+   EXPECT_EQ (0x80, r.operate);
+   EXPECT_EQ (0x80, r.preoperate);
+   EXPECT_EQ (r.operate, r.real);
+}
+
+TEST_F (SMTest, cycletime_master_mincycle_below_other_limits_ignored)
+{
+   iolink_sm_port_t * sm = iolink_get_sm_ctx (port);
+
+   sm->master_mincycle       = 0x05;
+   mock_iolink_min_cycletime = 0;
+   cycletime_result r = sm_run_startup_cycletime (port, IOLINK_MHMODE_COM1, 0);
+
+   EXPECT_EQ (0x4F, r.operate);
+   EXPECT_EQ (0x65, r.preoperate);
+}
+
+TEST_F (SMTest, mseq_type_none_clears_valuelist)
+{
+   iolink_sm_port_t * sm = iolink_get_sm_ctx (port);
+
+   // 20 bit PDIn has no OPERATE M-sequence type for OPERATE capability 0
+   mock_iolink_min_cycletime = 0;
+   mock_iolink_mseq_cap      = 0;
+   mock_iolink_pdi           = 20;
+   mock_iolink_pdo           = 0;
+   sm_run_startup_cycletime (port, IOLINK_MHMODE_COM2, 0);
+
+   EXPECT_EQ (IOLINK_MSEQTYPE_TYPE_NONE, sm->mode_v1_operate.type);
+   EXPECT_EQ (0, sm->mode_v1_operate.pdinputlength);
+   EXPECT_EQ (0, sm->mode_v1_operate.pdoutputlength);
+   EXPECT_EQ (0, sm->mode_v1_operate.onreqdatalengthpermessage);
+}
+
+TEST_F (SMTest, checkCompatibility_mseq_type_none_is_comp_fault)
+{
+   iolink_smp_parameterlist_t paraml = {};
+
+   // 20 bit PDIn has no OPERATE M-sequence type for OPERATE capability 0
+   mock_iolink_mseq_cap = 0;
+   mock_iolink_pdi      = 20;
+   mock_iolink_pdo      = 0;
+
+   // Fault even without inspection
+   paraml.inspectionlevel = IOLINK_INSPECTIONLEVEL_NO_CHECK;
+   paraml.cycletime       = 0;
+   paraml.revisionid      = IOL_DIR_PARAM_REV_V11;
+   paraml.mode            = IOLINK_SMTARGET_MODE_AUTOCOM;
+
+   sm_checkCompatibility (port, &paraml, SM_STATE_PortInactive, false);
+
+   // CompFault T7
+   EXPECT_EQ (SM_STATE_InspectionFault, sm_get_state (port));
+   EXPECT_EQ (1, mock_iolink_mastercmd_preop_cnt);
+   // DL_Write_cnf IOL_DIR_PARAMA_MASTER_CMD IOL_MASTERCMD_DEVICE_PREOP
+   mock_iolink_job.callback (&mock_iolink_job);
+   EXPECT_EQ (IOLINK_SM_PORTMODE_COMP_FAULT, mock_iolink_sm_portmode);
+
+   DL_Mode_ind (port, IOLINK_MHMODE_PREOPERATE);
+   mock_iolink_job.callback (&mock_iolink_job);
+   EXPECT_EQ (SM_STATE_InspectionFault, sm_get_state (port));
+
+   EXPECT_EQ (0, mock_iolink_dl_setmode_operate_cnt);
+   EXPECT_EQ (0, mock_iolink_restart_device_cnt);
+}
+
+TEST_F (SMTest, checkCompatibilityV10_mseq_type_none_is_comp_fault)
+{
+   iolink_smp_parameterlist_t paraml = {};
+
+   // 20 bit PDIn has no legacy OPERATE M-sequence type
+   mock_iolink_revisionid = IOL_DIR_PARAM_REV_V10;
+   mock_iolink_mseq_cap   = 0;
+   mock_iolink_pdi        = 20;
+   mock_iolink_pdo        = 0;
+
+   // Fault even without inspection
+   paraml.inspectionlevel = IOLINK_INSPECTIONLEVEL_NO_CHECK;
+   paraml.cycletime       = 0;
+   paraml.revisionid      = IOL_DIR_PARAM_REV_V10;
+   paraml.mode            = IOLINK_SMTARGET_MODE_AUTOCOM;
+
+   sm_checkCompatibility (port, &paraml, SM_STATE_PortInactive, true);
+
+   // V10CompFault T5, without switching DL to OPERATE
+   EXPECT_EQ (SM_STATE_InspectionFault, sm_get_state (port));
+   EXPECT_EQ (IOLINK_SM_PORTMODE_COMP_FAULT, mock_iolink_sm_portmode);
+   EXPECT_EQ (0, mock_iolink_dl_setmode_operate_cnt);
+}
+
+TEST_F (SMTest, checkCompatibilityV10_comp_fault_sets_operate)
+{
+   iolink_smp_parameterlist_t paraml = {};
+
+   // Valid M-sequence type: T5 still switches DL to OPERATE
+   mock_iolink_revisionid = IOL_DIR_PARAM_REV_V10;
+
+   paraml.inspectionlevel = IOLINK_INSPECTIONLEVEL_TYPE_COMP;
+   paraml.cycletime       = 0;
+   paraml.revisionid      = IOL_DIR_PARAM_REV_V10;
+   paraml.mode            = IOLINK_SMTARGET_MODE_AUTOCOM;
+   paraml.vendorid        = 0x6666;
+   paraml.deviceid        = mock_iolink_deviceid;
+
+   sm_checkCompatibility (port, &paraml, SM_STATE_PortInactive, true);
+
+   EXPECT_EQ (SM_STATE_InspectionFault, sm_get_state (port));
+   EXPECT_EQ (IOLINK_SM_PORTMODE_COMP_FAULT, mock_iolink_sm_portmode);
+   EXPECT_EQ (1, mock_iolink_dl_setmode_operate_cnt);
+}
+
+TEST_F (SMTest, cycletime_master_mincycle_set_by_init)
+{
+   iolink_sm_port_t * sm = iolink_get_sm_ctx (port);
+
+   iolink_sm_init (port, 0x80);
+   EXPECT_EQ (0x80, sm->master_mincycle);
+   iolink_sm_init (port, 0);
+   EXPECT_EQ (0, sm->master_mincycle);
+}

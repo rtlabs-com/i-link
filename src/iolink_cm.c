@@ -171,10 +171,9 @@ static bool check_arg_block (
    iolink_smi_errortypes_t errortype);
 static void set_port_config (
    iolink_port_t * port, bool ds_init);
-static void init_port_info (
+static void set_port_info (
    iolink_port_t * port,
-   iolink_port_status_info_t port_status_info,
-   iolink_port_quality_info_t port_quality_info);
+   iolink_port_status_info_t port_status_info);
 static iolink_error_t init_and_post_job (
    iolink_port_t * port,
    iolink_job_type_t type,
@@ -182,6 +181,7 @@ static iolink_error_t init_and_post_job (
    iolink_arg_block_id_t exp_arg_block_id,
    uint16_t arg_block_len,
    arg_block_t * arg_block);
+static uint8_t pdio_len_to_octets (uint8_t pdinout);
 
 static iolink_sm_target_mode_t portmode_to_target_mode (iolink_portmode_t portmode)
 {
@@ -259,6 +259,34 @@ static void set_port_config (iolink_port_t * port, bool ds_init)
    }
 
    SM_SetPortConfig_req (port, &paraml);
+}
+
+static uint8_t pdio_len_to_octets (uint8_t pdio)
+{
+   uint8_t length = pdio & 0x1f;
+
+   /* Convert B.1.6 ProcessDataIn/B.1.7 ProcessDataOut to data length in octets
+    * rounding up. */
+   if (pdio & BIT (7))
+   {
+      /* Reserved */
+      if (length == 0 || length == 1)
+      {
+         return 0;
+      }
+
+      return length + 1;
+   }
+   else
+   {
+      /* Reserved */
+      if (length >= 17 && length <= 31)
+      {
+         return 0;
+      }
+
+      return (length + 7) / 8;
+   }
 }
 
 static iolink_fsm_cm_event_t cm_startup (
@@ -472,14 +500,14 @@ static iolink_fsm_cm_event_t cm_ds_change (
    return CM_EVENT_NONE;
 }
 
-static void init_port_info (
+static void set_port_info (
    iolink_port_t * port,
-   iolink_port_status_info_t port_status_info,
-   iolink_port_quality_info_t port_quality_info)
+   iolink_port_status_info_t port_status_info)
 {
    iolink_port_info_t * port_info = iolink_get_port_info (port);
    const iolink_smp_parameterlist_t * real_paramlist =
       iolink_get_paramlist (port);
+   iolink_sm_port_t * sm = iolink_get_sm_ctx (port);
 
    port_info->port_status_info = port_status_info;
 
@@ -489,6 +517,8 @@ static void init_port_info (
       port_info->transmission_rate = iolink_get_transmission_rate (port);
       port_info->vendorid          = real_paramlist->vendorid;
       port_info->deviceid          = real_paramlist->deviceid;
+      port_info->pd_in_len         = pdio_len_to_octets (sm->dev_com.pdi);
+      port_info->pd_out_len        = pdio_len_to_octets (sm->dev_com.pdo);
    }
    else
    {
@@ -499,7 +529,21 @@ static void init_port_info (
       port_info->cycletime         = 0;
    }
 
-   port_info->port_quality_info = port_quality_info;
+   if (port_status_info == IOLINK_PORT_STATUS_INFO_OP)
+   {
+      /* If a device is detected and in OPERATE state set PQI DevCom bit */
+      port_info->port_qualifier_info |= IOLINK_PORT_QUALIFIER_INFO_DEV_COM;
+      /* Set Port Quality bit to valid (0).*/
+      port_info->port_quality_info &= ~IOLINK_PORT_QUALITY_INFO_INVALID;
+   }
+   else
+   {
+      /* PQI DevCom and PQ bit will be reset if not in OPERATE. */
+      port_info->port_qualifier_info &=
+         ~(IOLINK_PORT_QUALIFIER_INFO_DEV_COM | IOLINK_PORT_QUALIFIER_INFO_PQ);
+      /* Set Port Quality bit to invalid (1). */
+      port_info->port_quality_info |= IOLINK_PORT_QUALITY_INFO_INVALID;
+   }
 
    if (port_status_info == IOLINK_PORT_STATUS_INFO_PREOP)
    {
@@ -511,10 +555,7 @@ static iolink_fsm_cm_event_t cm_start_ds (
    iolink_port_t * port,
    iolink_fsm_cm_event_t event)
 {
-   init_port_info (
-      port,
-      IOLINK_PORT_STATUS_INFO_PREOP,
-      IOLINK_PORT_QUALITY_INFO_INVALID);
+   set_port_info (port, IOLINK_PORT_STATUS_INFO_PREOP);
 
    DS_Startup (port);
 
@@ -547,7 +588,9 @@ static iolink_fsm_cm_event_t cm_sm_operate (
 {
    // TODO Update parameter elements of PortStatusList
    // Port QualityINfo = x
-   init_port_info (port, IOLINK_PORT_STATUS_INFO_OP, IOLINK_PORT_QUALITY_INFO_VALID);
+   set_port_info (
+      port,
+      IOLINK_PORT_STATUS_INFO_OP);
 
    OD_Start (port);
    PD_Start (port);
@@ -599,10 +642,9 @@ static iolink_fsm_cm_event_t cm_port_fault (
       CC_ASSERT (0);
    }
 
-   init_port_info (
+   set_port_info (
       port,
-      IOLINK_PORT_STATUS_INFO_PORT_DIAG,
-      IOLINK_PORT_QUALITY_INFO_INVALID);
+      IOLINK_PORT_STATUS_INFO_PORT_DIAG);
 
    if (eventcode == IOLINK_EVENTCODE_NONE)
    {
@@ -623,10 +665,9 @@ static iolink_fsm_cm_event_t cm_deactivate (
    portconfiglist_t * cfg_list = &cm->cfg_list;
    iolink_smp_parameterlist_t paraml;
 
-   init_port_info (
+   set_port_info (
       port,
-      IOLINK_PORT_STATUS_INFO_DEACTIVATED,
-      IOLINK_PORT_QUALITY_INFO_INVALID);
+      IOLINK_PORT_STATUS_INFO_DEACTIVATED);
 
    memset (&paraml, 0, sizeof (iolink_smp_parameterlist_t));
    paraml.mode = portmode_to_target_mode (cfg_list->portmode);
@@ -1033,6 +1074,8 @@ static void cm_smi_portstatus_cb (iolink_job_t * job)
       port_status.vendorid          = port_info->vendorid;
       port_status.deviceid          = port_info->deviceid;
       port_status.revision_id       = port_info->revisionid;
+      port_status.pd_in_len         = port_info->pd_in_len;
+      port_status.pd_out_len        = port_info->pd_out_len;
 
       // TODO how to handle master_cycle_time?!
       if (
@@ -1063,10 +1106,9 @@ void iolink_cm_init (iolink_port_t * port)
 {
    iolink_cm_port_t * cm = iolink_get_cm_ctx (port);
 
-   init_port_info (
+   set_port_info (
       port,
-      IOLINK_PORT_STATUS_INFO_DEACTIVATED,
-      IOLINK_PORT_QUALITY_INFO_INVALID);
+      IOLINK_PORT_STATUS_INFO_DEACTIVATED);
 
    cm->ds_fault = IOLINK_DS_FAULT_NONE;
 

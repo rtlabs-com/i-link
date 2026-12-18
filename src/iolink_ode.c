@@ -122,6 +122,7 @@ static void SMI_rw_req_cb (iolink_job_t * job);
 /* Other functions */
 static iolink_fsm_ode_event_t ode_AL_Read_req (iolink_port_t * port);
 static iolink_fsm_ode_event_t ode_AL_Write_req (iolink_port_t * port);
+static iolink_fsm_ode_event_t ode_smi_param_read_batch (iolink_port_t * port);
 static iolink_error_t ode_SMI_rw_req (
    iolink_job_type_t job_type,
    iolink_port_t * port,
@@ -133,9 +134,17 @@ static void ode_AL_Read_cnf (
    uint8_t len,
    const uint8_t * data,
    iolink_smi_errortypes_t errortype);
+static void ode_AL_Read_batch_cnf (
+   iolink_port_t * port,
+   uint8_t len,
+   const uint8_t * data,
+   iolink_smi_errortypes_t errortype);
 static void ode_AL_Write_cnf (
    iolink_port_t * port,
    iolink_smi_errortypes_t errortype);
+static void ode_read_batch_cnf_cb (iolink_job_t * job);
+static void ode_batch_reset (iolink_ode_port_t * ode);
+static void ode_batch_collect_done (iolink_port_t * port);
 static iolink_error_t ode_SMI_DeviceReadWrite_req (
    iolink_port_t * port,
    iolink_arg_block_id_t exp_arg_block_id,
@@ -154,10 +163,8 @@ static iolink_fsm_ode_event_t ode_smi_od_err (
    iolink_arg_block_id_t ref_arg_block_id =
       smi_req->arg_block->id;
 
-   /* SMI_ParamReadBatch and SMI_ParamWriteBatch are not supported */
-   if (
-      ref_arg_block_id == IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST ||
-      ref_arg_block_id == IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT)
+   /* SMI_ParamWriteBatch are not supported */
+   if (ref_arg_block_id == IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT)
    {
       errortype = IOLINK_SMI_ERRORTYPE_SERVICE_NOT_SUPPORTED;
    }
@@ -183,7 +190,7 @@ static iolink_fsm_ode_event_t ode_smi_od_err (
    {
    case IOLINK_ARG_BLOCK_ID_OD_RD:
    case IOLINK_ARG_BLOCK_ID_OD_WR:
-   case IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST:
+   case IOLINK_ARG_BLOCK_ID_INDEX_LIST:
    case IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT:
       break;
    default:
@@ -251,6 +258,84 @@ static iolink_fsm_ode_event_t ode_AL_Write_req (iolink_port_t * port)
    return ODE_EVENT_OD_BLOCK;
 }
 
+static iolink_fsm_ode_event_t ode_smi_param_read_batch (iolink_port_t * port)
+{
+   iolink_ode_port_t * ode                = iolink_get_ode_ctx (port);
+   iolink_smi_service_req_t * smi_req     = &ode->smi_req;
+   iolink_arg_block_id_t exp_arg_block_id = smi_req->exp_arg_block_id;
+   iolink_arg_block_id_t ref_arg_block_id = smi_req->arg_block->id;
+   iolink_smi_errortypes_t smi_error      = IOLINK_SMI_ERRORTYPE_NONE;
+   arg_block_index_list_t * list =
+      (arg_block_index_list_t *)smi_req->arg_block;
+   arg_block_dev_par_batch_t * resp =
+      (arg_block_dev_par_batch_t *)smi_req->arg_block;
+   uint8_t count = 0;
+
+   if (ref_arg_block_id != IOLINK_ARG_BLOCK_ID_INDEX_LIST)
+   {
+      smi_error = IOLINK_SMI_ERRORTYPE_ARGBLOCK_NOT_SUPPORTED;
+   }
+   else if (exp_arg_block_id != IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT)
+   {
+      smi_error = IOLINK_SMI_ERRORTYPE_ARGBLOCK_INCONSISTENT;
+   }
+   else if (smi_req->arg_block_len < sizeof (arg_block_index_list_t))
+   {
+      smi_error = IOLINK_SMI_ERRORTYPE_ARGBLOCK_LENGTH_INVALID;
+   }
+   else
+   {
+      uint16_t entries_payload = smi_req->arg_block_len -
+                                 (uint16_t)sizeof (arg_block_index_list_t);
+      /* count = (ArgBlockLength - header_size) / sizeof(index_list_entry_t)
+       * ArgBlockLength must be an exact multiple of entry size beyond the
+       * header. */
+      if ((entries_payload % sizeof (index_list_entry_t)) != 0)
+      {
+         smi_error = IOLINK_SMI_ERRORTYPE_ARGBLOCK_LENGTH_INVALID;
+      }
+      else
+      {
+         count = (uint8_t)(entries_payload / sizeof (index_list_entry_t));
+         if ((count == 0) || (count > IOLINK_SMI_PARAM_BATCH_MAX_ENTRIES))
+         {
+            smi_error = IOLINK_SMI_ERRORTYPE_ARGBLOCK_LENGTH_INVALID;
+         }
+      }
+   }
+
+   if (smi_error != IOLINK_SMI_ERRORTYPE_NONE)
+   {
+      iolink_smi_joberror_ind (port, exp_arg_block_id, ref_arg_block_id, smi_error);
+      return ODE_EVENT_NONE;
+   }
+
+   ode_batch_reset (ode);
+   ode->batch.active           = true;
+   ode->batch.count            = count;
+   ode->batch.pos              = 0;
+   ode->batch.ref_arg_block_id = ref_arg_block_id;
+   ode->batch.response_len     = sizeof (arg_block_dev_par_batch_t);
+   ode->batch.write_ptr        = resp->entries;
+   smi_req->result             = IOLINK_SMI_ERRORTYPE_NONE;
+
+   for (uint8_t i = 0; i < count; i++)
+   {
+      ode->batch.entries[i].index     = list->entries[i].index;
+      ode->batch.entries[i].subindex  = list->entries[i].subindex;
+      ode->batch.entries[i].data_len  = 0;
+      ode->batch.entries[i].errortype = IOLINK_SMI_ERRORTYPE_NONE;
+   }
+
+   AL_Read_req (
+      port,
+      ode->batch.entries[0].index,
+      ode->batch.entries[0].subindex,
+      ode_AL_Read_batch_cnf);
+
+   return ODE_EVENT_OD_BLOCK;
+}
+
 static iolink_fsm_ode_event_t ode_smi_rw (
    iolink_port_t * port,
    iolink_fsm_ode_event_t event)
@@ -274,15 +359,19 @@ static iolink_fsm_ode_event_t ode_smi_rw (
    {
       res_event = ode_AL_Write_req (port);
    }
+   else if (
+      (exp_arg_block_id == IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT) &&
+      (ref_arg_block_id == IOLINK_ARG_BLOCK_ID_INDEX_LIST))
+   {
+      res_event = ode_smi_param_read_batch (port);
+   }
    else
    {
       iolink_smi_errortypes_t errortype =
          IOLINK_SMI_ERRORTYPE_ARGBLOCK_NOT_SUPPORTED;
 
-      /* SMI_ParamReadBatch and SMI_ParamWriteBatch are not supported */
-      if (
-         (ref_arg_block_id == IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST) ||
-         (ref_arg_block_id == IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT))
+      /* SMI_ParamWriteBatch are not supported */
+      if (ref_arg_block_id == IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT)
       {
          errortype = IOLINK_SMI_ERRORTYPE_SERVICE_NOT_SUPPORTED;
       }
@@ -302,6 +391,11 @@ static iolink_fsm_ode_event_t ode_smi_done (
    iolink_arg_block_id_t exp_arg_block_id = smi_req->exp_arg_block_id;
    iolink_arg_block_id_t ref_arg_block_id =
       smi_req->arg_block->id;
+
+   if (ode->batch.result_ready)
+   {
+      ref_arg_block_id = ode->batch.ref_arg_block_id;
+   }
 
    if (smi_req->result != IOLINK_SMI_ERRORTYPE_NONE)
    {
@@ -329,10 +423,25 @@ static iolink_fsm_ode_event_t ode_smi_done (
       {
          iolink_smi_voidblock_cnf (port, ref_arg_block_id);
       }
+      else if (
+         (exp_arg_block_id == IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT) &&
+         (ref_arg_block_id == IOLINK_ARG_BLOCK_ID_INDEX_LIST))
+      {
+         iolink_smi_cnf (
+            port,
+            ref_arg_block_id,
+            smi_req->arg_block_len,
+            smi_req->arg_block);
+      }
       else
       {
          CC_ASSERT (0);
       }
+   }
+
+   if (ode->batch.result_ready)
+   {
+      ode_batch_reset (ode);
    }
 
    return ODE_EVENT_NONE;
@@ -499,6 +608,24 @@ static void ode_AL_Read_cnf (
       ode_read_cnf_cb);
 }
 
+static void ode_AL_Read_batch_cnf (
+   iolink_port_t * port,
+   uint8_t len,
+   const uint8_t * data,
+   iolink_smi_errortypes_t errortype)
+{
+   iolink_job_t * job         = iolink_fetch_avail_job (port);
+   job->al_read_cnf.data      = data;
+   job->al_read_cnf.data_len  = len;
+   job->al_read_cnf.errortype = errortype;
+
+   iolink_post_job_with_type_and_callback (
+      port,
+      job,
+      IOLINK_JOB_AL_READ_CNF,
+      ode_read_batch_cnf_cb);
+}
+
 static void ode_write_cnf_cb (iolink_job_t * job)
 {
    iolink_port_t * port               = job->port;
@@ -511,6 +638,80 @@ static void ode_write_cnf_cb (iolink_job_t * job)
    }
 
    iolink_ode_event (port, ODE_EVENT_OD_UNBLOCK);
+}
+
+static void ode_batch_reset (iolink_ode_port_t * ode)
+{
+   memset (&ode->batch, 0, sizeof (ode->batch));
+}
+
+static void ode_batch_collect_done (iolink_port_t * port)
+{
+   iolink_ode_port_t * ode            = iolink_get_ode_ctx (port);
+   iolink_smi_service_req_t * smi_req = &ode->smi_req;
+   iolink_ode_batch_ctx_t * batch     = &ode->batch;
+
+   smi_req->arg_block_len = batch->response_len;
+   smi_req->arg_block->id = IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT;
+   batch->result_ready    = true;
+   iolink_ode_event (port, ODE_EVENT_OD_UNBLOCK);
+}
+
+static void ode_read_batch_cnf_cb (iolink_job_t * job)
+{
+   iolink_port_t * port               = job->port;
+   iolink_ode_port_t * ode            = iolink_get_ode_ctx (port);
+   iolink_ode_batch_ctx_t * batch     = &ode->batch;
+   iolink_smi_service_req_t * smi_req = &ode->smi_req;
+
+   if (batch->active == false)
+   {
+      return;
+   }
+
+   iolink_ode_batch_entry_t * entry = &batch->entries[batch->pos];
+   dev_par_batch_entry_t * out      = batch->write_ptr;
+   uint16_t entry_len               = 0;
+
+   entry->errortype = job->al_read_cnf.errortype;
+   entry->data_len  = (entry->errortype == IOLINK_SMI_ERRORTYPE_NONE)
+                         ? job->al_read_cnf.data_len
+                         : 0;
+
+   if (entry->errortype == IOLINK_SMI_ERRORTYPE_NONE)
+   {
+      entry_len   = sizeof (dev_par_batch_entry_t) + entry->data_len;
+      out->length = entry->data_len;
+      if (entry->data_len > 0)
+      {
+         memcpy (out->data, job->al_read_cnf.data, entry->data_len);
+      }
+   }
+   else
+   {
+      entry_len =
+         sizeof (dev_par_batch_entry_t) + sizeof (iolink_smi_errortypes_t);
+      out->length = 0xFF;
+      memcpy (out->data, &entry->errortype, sizeof (entry->errortype));
+   }
+
+   out->index    = entry->index;
+   out->subindex = entry->subindex;
+
+   batch->response_len += entry_len;
+   batch->write_ptr =
+      (dev_par_batch_entry_t *)(((uint8_t *)batch->write_ptr) + entry_len);
+   batch->pos++;
+
+   if (batch->pos < batch->count)
+   {
+      entry = &batch->entries[batch->pos];
+      AL_Read_req (port, entry->index, entry->subindex, ode_AL_Read_batch_cnf);
+   }
+   else
+   {
+      ode_batch_collect_done (port);
+   }
 }
 
 static void ode_AL_Write_cnf (iolink_port_t * port, iolink_smi_errortypes_t errortype)
@@ -572,6 +773,7 @@ void iolink_ode_init (iolink_port_t * port)
    iolink_ode_port_t * ode = iolink_get_ode_ctx (port);
 
    ode->state = ODE_STATE_Inactive;
+   ode_batch_reset (ode);
 }
 
 iolink_error_t OD_Start (iolink_port_t * port)

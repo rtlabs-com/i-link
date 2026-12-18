@@ -32,39 +32,39 @@
 #endif
 
 #ifndef IOLINK_PL_LOG
-#define IOLINK_PL_LOG      (LOG_STATE_ON)
+#define IOLINK_PL_LOG      (LOG_STATE_@IOLINK_PL_LOG@)
 #endif
 
 #ifndef IOLINK_DL_LOG
-#define IOLINK_DL_LOG      (LOG_STATE_ON)
+#define IOLINK_DL_LOG      (LOG_STATE_@IOLINK_DL_LOG@)
 #endif
 
 #ifndef IOLINK_AL_LOG
-#define IOLINK_AL_LOG      (LOG_STATE_ON)
+#define IOLINK_AL_LOG      (LOG_STATE_@IOLINK_AL_LOG@)
 #endif
 
 #ifndef IOLINK_SM_LOG
-#define IOLINK_SM_LOG      (LOG_STATE_ON)
+#define IOLINK_SM_LOG      (LOG_STATE_@IOLINK_SM_LOG@)
 #endif
 
 #ifndef IOLINK_CM_LOG
-#define IOLINK_CM_LOG      (LOG_STATE_ON)
+#define IOLINK_CM_LOG      (LOG_STATE_@IOLINK_CM_LOG@)
 #endif
 
 #ifndef IOLINK_DS_LOG
-#define IOLINK_DS_LOG      (LOG_STATE_ON)
+#define IOLINK_DS_LOG      (LOG_STATE_@IOLINK_DS_LOG@)
 #endif
 
 #ifndef IOLINK_ODE_LOG
-#define IOLINK_ODE_LOG     (LOG_STATE_ON)
+#define IOLINK_ODE_LOG     (LOG_STATE_@IOLINK_ODE_LOG@)
 #endif
 
 #ifndef IOLINK_PDE_LOG
-#define IOLINK_PDE_LOG     (LOG_STATE_ON)
+#define IOLINK_PDE_LOG     (LOG_STATE_@IOLINK_PDE_LOG@)
 #endif
 
 #ifndef IOLINK_APP_LOG
-#define IOLINK_APP_LOG     (LOG_STATE_ON)
+#define IOLINK_APP_LOG     (LOG_STATE_@IOLINK_APP_LOG@)
 #endif
 
 #ifndef IOLINK_NUM_PORTS

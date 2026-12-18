@@ -38,19 +38,22 @@ typedef struct iolink_dl iolink_dl_t;
  *
  */
 
-#define IOLINK_PL_EVENT              BIT (0)
-#define IOLINK_PL_EVENT_RXRDY        BIT (1)
-#define IOLINK_PL_EVENT_RXERR        BIT (2)
-#define IOLINK_PL_EVENT_TXERR        BIT (3)
-#define IOLINK_PL_EVENT_WURQ         BIT (4)
-#define IOLINK_PL_EVENT_STATUS       BIT (5)
-#define IOLINK_DL_EVENT_RESET        BIT (9)
-#define IOLINK_DL_EVENT_TIMEOUT      BIT (10)
-#define IOLINK_DL_EVENT_TIMEOUT_TCYC BIT (11)
-// #define IOLINK_DL_EVENT_ODH            BIT(12)
-// #define IOLINK_DL_EVENT_PDH            BIT(13)
-#define IOLINK_DL_EVENT_MDH BIT (14)
-#define IOLINK_DL_EVENT_MH  BIT (15)
+#define IOLINK_PL_EVENT                        BIT (0)
+#define IOLINK_PL_EVENT_RXRDY                  BIT (1)
+#define IOLINK_PL_EVENT_RXERR                  BIT (2)
+#define IOLINK_PL_EVENT_TXERR                  BIT (3)
+#define IOLINK_PL_EVENT_WURQ                   BIT (4)
+#define IOLINK_PL_EVENT_THERMAL_SHUTDOWN       BIT (5)
+#define IOLINK_PL_EVENT_TEMPERATURE_WARNING    BIT (6)
+#define IOLINK_PL_EVENT_UNDERVOLTAGE           BIT (7)
+#define IOLINK_PL_EVENT_SUPPLY_VOLTAGE_WARNING BIT (8)
+#define IOLINK_DL_EVENT_RESET                  BIT (9)
+#define IOLINK_DL_EVENT_TIMEOUT                BIT (10)
+#define IOLINK_DL_EVENT_TIMEOUT_TCYC           BIT (11)
+// #define IOLINK_DL_EVENT_ODH                    BIT (12)
+// #define IOLINK_DL_EVENT_PDH                    BIT (13)
+#define IOLINK_DL_EVENT_MDH                    BIT (14)
+#define IOLINK_DL_EVENT_MH                     BIT (15)
 
 typedef enum
 {

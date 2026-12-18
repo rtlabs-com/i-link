@@ -97,6 +97,15 @@
 #define MAX14819_CQCTRL_WU_PULS     BIT (4)
 #define MAX14819_CQCTRL_EST_COM     BIT (5)
 
+#define MAX14819_STATUS_VCCWARN    BIT (0)
+#define MAX14819_STATUS_VCCUV      BIT (1)
+#define MAX14819_STATUS_THWARN     BIT (2)
+#define MAX14819_STATUS_THSHDN     BIT (3)
+#define MAX14819_STATUS_VCCWARNCOR BIT (4)
+#define MAX14819_STATUS_VCCUVCOR   BIT (5)
+#define MAX14819_STATUS_THWARNCOR  BIT (6)
+#define MAX14819_STATUS_THSHDNCOR  BIT (7)
+
 #define MAX14819_INTERRUPT_RX_DATA_RDY_A BIT (0)
 #define MAX14819_INTERRUPT_RX_DATA_RDY_B BIT (1)
 #define MAX14819_INTERRUPT_RX_ERR_A      BIT (2)
@@ -104,7 +113,6 @@
 #define MAX14819_INTERRUPT_TX_ERR_A      BIT (4)
 #define MAX14819_INTERRUPT_TX_ERR_B      BIT (5)
 #define MAX14819_INTERRUPT_WURQ          BIT (6)
-#define MAX14819_INTERRUPT_STATUS        BIT (7)
 
 #define MAX14819_INTERRUPTEN_RX_DATA_RDY_A MAX14819_INTERRUPT_RX_DATA_RDY_A
 #define MAX14819_INTERRUPTEN_RX_DATA_RDY_B MAX14819_INTERRUPT_RX_DATA_RDY_B
@@ -798,17 +806,14 @@ static void iolink_pl_max14819_pl_handler (iolink_hw_drv_t * iolink_hw, void * a
 {
    iolink_14819_drv_t * iolink    = (iolink_14819_drv_t *)iolink_hw;
    iolink_14819_channel_t channel = (iolink_14819_channel_t)arg;
+   uint8_t status = -1;
 
    uint8_t reg;
    uint8_t ch;
+   uint32_t events = 0;
 
    CC_ASSERT (channel >= MAX14819_CH_MIN);
    CC_ASSERT (channel <= MAX14819_CH_MAX);
-
-   if (!iolink->is_iolink[channel])
-   {
-      return;
-   }
 
    os_mutex_lock (iolink->exclusive);
    // Check if this chip has interrupted
@@ -818,13 +823,46 @@ static void iolink_pl_max14819_pl_handler (iolink_hw_drv_t * iolink_hw, void * a
    // Trigger correct event(s)
    if (reg & MAX14819_INTERRUPT_STATUS)
    {
-      // TODO: Status error. Get error(s)
       LOG_ERROR (IOLINK_PL_LOG, "PL: Got status error\n");
+      // Some of the bits in the register are Clear-On-Read (COR).
+      status = iolink_14819_read_register (iolink, REG_Status);
+
+      // Evaluate each bit individually since multiple flags can be set at once
+      if (status & MAX14819_STATUS_VCCWARNCOR)
+      {
+         events |= IOLINK_PL_EVENT_SUPPLY_VOLTAGE_WARNING;
+      }
+
+      if (status & MAX14819_STATUS_VCCUVCOR)
+      {
+         events |= IOLINK_PL_EVENT_UNDERVOLTAGE;
+      }
+
+      if (status & MAX14819_STATUS_THWARNCOR)
+      {
+         events |= IOLINK_PL_EVENT_TEMPERATURE_WARNING;
+      }
+
+      if (status & MAX14819_STATUS_THSHDNCOR)
+      {
+         events |= IOLINK_PL_EVENT_THERMAL_SHUTDOWN;
+      }
+
+      if (events != 0)
+      {
+         os_event_set (iolink->dl_event[channel], events);
+      }
    }
 
    // Check channel specific flags
    for (ch = 0; ch < MAX14819_NUM_CHANNELS; ch++)
    {
+      if (iolink->dl_event[ch] == NULL)
+      {
+         /* Channel has no DL attached, nothing to notify */
+         continue;
+      }
+
       if (reg & (MAX14819_INTERRUPT_TX_ERR_A << ch))
       {
          if (iolink->wurq_request[ch])
@@ -906,55 +944,23 @@ static const iolink_hw_ops_t iolink_hw_ops = {
    .pl_handler          = iolink_pl_max14819_pl_handler,
 };
 
-iolink_hw_drv_t * iolink_14819_init (const iolink_14819_cfg_t * cfg)
+int iolink_14819_reset (iolink_14819_drv_t * iolink, const iolink_14819_cfg_t * cfg)
 {
-   iolink_14819_drv_t * iolink;
    uint8_t ch;
    uint8_t rev;
-   /* Allocate driver structure */
-   iolink = calloc (1, sizeof (iolink_14819_drv_t));
-   if (iolink == NULL)
-   {
-      return NULL;
-   }
-
-   /* Initialise driver structure */
-   iolink->drv.ops      = &iolink_hw_ops;
-   iolink->chip_address = cfg->chip_address;
-   for (ch = 0; ch < MAX14819_NUM_CHANNELS; ch++)
-   {
-      iolink->wurq_request[ch] = false;
-   }
-   iolink->fd_spi = _iolink_pl_hw_spi_init(cfg->spi_slave_name);
-
-   if (iolink->fd_spi == NULL)
-   {
-      LOG_ERROR (IOLINK_PL_LOG, "PL: Unable to open spi device: %s\n", cfg->spi_slave_name);
-      free (iolink);
-      return NULL;
-   }
-
-   if (_iolink_setup_int (cfg->chip_irq, iolink_14819_isr, iolink) < 0)
-   {
-      LOG_ERROR (IOLINK_APP_LOG, "PL: Failed to setup interrupt %u\n", cfg->chip_irq);
-      _iolink_pl_hw_spi_close(iolink->fd_spi);
-      free (iolink);
-      return NULL;
-   }
-
-   iolink->exclusive = os_mutex_create();
-   iolink->drv.mtx = iolink->exclusive;
 
    /* Verify chip is supported */
    rev = iolink_14819_read_register (iolink, REG_RevID);
-   if (!(rev == MAX14819_REVID_MAX14819 ||
-         rev == MAX14819_REVID_MAX14819A))
+   if (!(rev == MAX14819_REVID_MAX14819 || rev == MAX14819_REVID_MAX14819A))
    {
       LOG_ERROR (IOLINK_PL_LOG, "PL: Unsupported chip revision: 0x%02x\n", rev);
-      os_mutex_destroy(iolink->exclusive);
-      _iolink_pl_hw_spi_close(iolink->fd_spi);
-      free (iolink);
-      return NULL;
+      return -1;
+   }
+
+   // Reset wake-up request
+   for (ch = 0; ch < MAX14819_NUM_CHANNELS; ch++)
+   {
+      iolink->wurq_request[ch] = false;
    }
 
    // Reset all registers
@@ -978,6 +984,7 @@ iolink_hw_drv_t * iolink_14819_init (const iolink_14819_cfg_t * cfg)
    }
 
    // Set registers as requested in cfg
+   iolink_14819_write_register (iolink, REG_InterruptEn, cfg->IntE);
    iolink_14819_write_register (iolink, REG_LEDCtrl, cfg->LEDCtrl);
    iolink_14819_write_register (iolink, REG_DrvrCurrLim, cfg->DrvCurrLim);
    iolink_14819_write_register (iolink, REG_Clock, cfg->Clock);
@@ -1001,6 +1008,58 @@ iolink_hw_drv_t * iolink_14819_init (const iolink_14819_cfg_t * cfg)
    for (ch = 0; ch < MAX14819_NUM_CHANNELS; ch++)
    {
       iolink_14819_read_register (iolink, REG_ChanStatA + ch);
+   }
+
+   return 0;
+}
+
+iolink_hw_drv_t * iolink_14819_init (const iolink_14819_cfg_t * cfg)
+{
+   iolink_14819_drv_t * iolink;
+   uint8_t ch;
+   /* Allocate driver structure */
+   iolink = calloc (1, sizeof (iolink_14819_drv_t));
+   if (iolink == NULL)
+   {
+      return NULL;
+   }
+
+   /* Initialise driver structure */
+   iolink->drv.ops      = &iolink_hw_ops;
+   iolink->chip_address = cfg->chip_address;
+   iolink->fd_spi = _iolink_pl_hw_spi_init (cfg->spi_slave_name);
+
+   if (iolink->fd_spi == NULL)
+   {
+      LOG_ERROR (
+         IOLINK_PL_LOG,
+         "PL: Unable to open spi device: %s\n",
+         cfg->spi_slave_name);
+      free (iolink);
+      return NULL;
+   }
+
+   if (_iolink_setup_int (cfg->chip_irq, iolink_14819_isr, iolink) < 0)
+   {
+      LOG_ERROR (
+         IOLINK_APP_LOG,
+         "PL: Failed to setup interrupt %" PRIu32 "\n",
+         cfg->chip_irq);
+      _iolink_pl_hw_spi_close (iolink->fd_spi);
+      free (iolink);
+      return NULL;
+   }
+
+   iolink->exclusive = os_mutex_create();
+   iolink->drv.mtx   = iolink->exclusive;
+
+   if (iolink_14819_reset (iolink, cfg) != 0)
+   {
+      LOG_ERROR (IOLINK_APP_LOG, "PL: Failed to initialize phy\n");
+      os_mutex_destroy (iolink->exclusive);
+      _iolink_pl_hw_spi_close (iolink->fd_spi);
+      free (iolink);
+      return NULL;
    }
 
    if (cfg->register_read_reg_fn != NULL)

@@ -64,6 +64,8 @@ extern "C" {
 #define MAX14819_LPCNFG_LPRT(x)      (((x) & 0x03) << 6)
 #define MAX14819_LPCNFG_LPRT_MASK    MAX14819_LPCNFG_BLA (0x03)
 
+#define MAX14819_INTERRUPT_STATUS        BIT (7)
+
 typedef struct iolink_14819_drv iolink_14819_drv_t;
 
 /**
@@ -120,6 +122,24 @@ typedef struct iolink_14819_cfg
    void (*register_read_reg_fn) (void * read_reg_function);
 
 } iolink_14819_cfg_t;
+
+/**
+ * Resets and reconfigures the MAX14819 transceiver registers.
+ *
+ * Verifies that the chip revision is supported, resets all registers to a
+ * known state by disabling interrupts, stopping the cycle timers for all
+ * channels, and clearing the interrupt and channel status registers. After the
+ * reset sequence the registers are reprogrammed from the supplied @p cfg.
+ *
+ * Must be called whenever a power loss is detected
+ * on the transceiver, since a power cycle causes all hardware registers to lose
+ * their programmed values.
+ *
+ * @param iolink  Driver handle.
+ * @param cfg     Driver configuration.
+ * @return        0 or -1 on failure.
+ */
+int iolink_14819_reset (iolink_14819_drv_t * iolink, const iolink_14819_cfg_t * cfg);
 
 /**
  * Initialises a iolink_max14819 driver instance and registers

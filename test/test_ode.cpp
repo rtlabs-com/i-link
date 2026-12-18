@@ -119,6 +119,37 @@ static void ode_verify_smi_write (
    EXPECT_EQ (exp_len, mock_iolink_smi_arg_block_len);
 }
 
+static arg_block_index_list_t * ode_create_ArgBlock_port_index (
+   uint8_t count,
+   uint16_t buffer_len)
+{
+   arg_block_index_list_t * list = NULL;
+
+   if (
+      count == 0 || buffer_len < sizeof (arg_block_index_list_t) +
+                                    count * sizeof (index_list_entry_t))
+   {
+      return list;
+   }
+
+   list = (arg_block_index_list_t *)calloc (1, buffer_len);
+   EXPECT_TRUE (list);
+
+   list->arg_block.id = IOLINK_ARG_BLOCK_ID_INDEX_LIST;
+
+   return list;
+}
+
+static uint16_t ode_batch_entry_size (const dev_par_batch_entry_t * entry)
+{
+   if (entry->length == 0xFF)
+   {
+      return sizeof (dev_par_batch_entry_t) + sizeof (iolink_smi_errortypes_t);
+   }
+
+   return sizeof (dev_par_batch_entry_t) + entry->length;
+}
+
 static void ode_start (iolink_port_t * port)
 {
    /* Start ODE */
@@ -222,6 +253,269 @@ static void ode_devicewrite (
    EXPECT_EQ (mock_iolink_al_data_subindex, subindex);
 
    free (arg_block_od);
+}
+
+TEST_F (ODETest, ParamReadBatch_all_success)
+{
+   const uint8_t entry_count = 2;
+   const uint16_t buffer_len = 128;
+   arg_block_index_list_t * list =
+      ode_create_ArgBlock_port_index (entry_count, buffer_len);
+   ASSERT_TRUE (list);
+   list->entries[0].index    = 32;
+   list->entries[0].subindex = 0;
+   list->entries[1].index    = 33;
+   list->entries[1].subindex = 1;
+   // The ODE writes the response into the same request buffer, so keep a local
+   // copy of the expected indexes before the buffer is overwritten.
+   index_list_entry_t expected_entries[entry_count];
+   memcpy (expected_entries, list->entries, sizeof (expected_entries));
+
+   uint8_t data1[] = {0x11, 0x22, 0x33};
+   uint8_t data2[] = {0x44, 0x55};
+
+   ode_start (port);
+
+   const uint16_t req_len = sizeof (arg_block_index_list_t) +
+                            entry_count * sizeof (index_list_entry_t);
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_ParamReadBatch_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+         req_len,
+         (arg_block_t *)list));
+   mock_iolink_job.callback (&mock_iolink_job);
+   EXPECT_EQ (mock_iolink_al_read_req_cnt, 1);
+   EXPECT_EQ (mock_iolink_al_data_index, expected_entries[0].index);
+   EXPECT_EQ (mock_iolink_al_data_subindex, expected_entries[0].subindex);
+
+   mock_iolink_al_read_cnf_cb (
+      port,
+      sizeof (data1),
+      data1,
+      IOLINK_SMI_ERRORTYPE_NONE);
+   mock_iolink_job.callback (&mock_iolink_job);
+   EXPECT_EQ (mock_iolink_al_read_req_cnt, 2);
+   EXPECT_EQ (mock_iolink_al_data_index, expected_entries[1].index);
+   EXPECT_EQ (mock_iolink_al_data_subindex, expected_entries[1].subindex);
+
+   mock_iolink_al_read_cnf_cb (
+      port,
+      sizeof (data2),
+      data2,
+      IOLINK_SMI_ERRORTYPE_NONE);
+   mock_iolink_job.callback (&mock_iolink_job);
+   EXPECT_EQ (mock_iolink_al_read_req_cnt, 2);
+
+   EXPECT_EQ (mock_iolink_smi_cnf_cnt, 1);
+   EXPECT_EQ (
+      mock_iolink_smi_ref_arg_block_id,
+      IOLINK_ARG_BLOCK_ID_INDEX_LIST);
+   iolink_arg_block_id_t arg_block_id = mock_iolink_smi_arg_block->id;
+   EXPECT_EQ (arg_block_id, IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT);
+
+   arg_block_dev_par_batch_t * resp =
+      (arg_block_dev_par_batch_t *)mock_iolink_smi_arg_block;
+   dev_par_batch_entry_t * entry = resp->entries;
+
+   EXPECT_EQ (entry->index, expected_entries[0].index);
+   EXPECT_EQ (entry->subindex, expected_entries[0].subindex);
+   EXPECT_EQ (entry->length, sizeof (data1));
+   EXPECT_TRUE (ArraysMatchN (data1, entry->data, sizeof (data1)));
+
+   entry =
+      (dev_par_batch_entry_t *)((uint8_t *)entry + ode_batch_entry_size (entry));
+   EXPECT_EQ (entry->index, expected_entries[1].index);
+   EXPECT_EQ (entry->subindex, expected_entries[1].subindex);
+   EXPECT_EQ (entry->length, sizeof (data2));
+   EXPECT_TRUE (ArraysMatchN (data2, entry->data, sizeof (data2)));
+
+   free (list);
+}
+
+TEST_F (ODETest, ParamReadBatch_mixed_success_failure)
+{
+   const uint8_t entry_count = 2;
+   const uint16_t buffer_len = 64;
+   arg_block_index_list_t * list =
+      ode_create_ArgBlock_port_index (entry_count, buffer_len);
+   ASSERT_TRUE (list);
+
+   list->entries[0].index    = 48;
+   list->entries[0].subindex = 0;
+   list->entries[1].index    = 49;
+   list->entries[1].subindex = 0;
+   // The ODE writes the response into the same request buffer, so keep a local
+   // copy of the expected indexes before the buffer is overwritten.
+   index_list_entry_t expected_entries[entry_count];
+   memcpy (expected_entries, list->entries, sizeof (expected_entries));
+
+   uint8_t data1[] = {0xAA, 0xBB};
+
+   ode_start (port);
+
+   const uint16_t req_len = sizeof (arg_block_index_list_t) +
+                            entry_count * sizeof (index_list_entry_t);
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_ParamReadBatch_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+         req_len,
+         (arg_block_t *)list));
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   mock_iolink_al_read_cnf_cb (
+      port,
+      sizeof (data1),
+      data1,
+      IOLINK_SMI_ERRORTYPE_NONE);
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   mock_iolink_al_read_cnf_cb (port, 0, NULL, IOLINK_SMI_ERRORTYPE_IDX_NOTAVAIL);
+   mock_iolink_job.callback (&mock_iolink_job);
+   EXPECT_EQ (mock_iolink_al_read_req_cnt, 2);
+
+   EXPECT_EQ (mock_iolink_smi_cnf_cnt, 1);
+   EXPECT_EQ (
+      mock_iolink_smi_ref_arg_block_id,
+      IOLINK_ARG_BLOCK_ID_INDEX_LIST);
+
+   arg_block_dev_par_batch_t * resp =
+      (arg_block_dev_par_batch_t *)mock_iolink_smi_arg_block;
+   dev_par_batch_entry_t * entry = resp->entries;
+
+   EXPECT_EQ (entry->index, expected_entries[0].index);
+   EXPECT_EQ (entry->subindex, expected_entries[0].subindex);
+   EXPECT_EQ (entry->length, sizeof (data1));
+   EXPECT_TRUE (ArraysMatchN (data1, entry->data, sizeof (data1)));
+
+   entry =
+      (dev_par_batch_entry_t *)((uint8_t *)entry + ode_batch_entry_size (entry));
+   EXPECT_EQ (entry->index, expected_entries[1].index);
+   EXPECT_EQ (entry->subindex, expected_entries[1].subindex);
+   EXPECT_EQ (entry->length, 0xFF);
+   EXPECT_EQ (
+      *(iolink_smi_errortypes_t *)entry->data,
+      IOLINK_SMI_ERRORTYPE_IDX_NOTAVAIL);
+
+   free (list);
+}
+
+TEST_F (ODETest, ParamReadBatch_invalid_port)
+{
+   const uint16_t req_len =
+      sizeof (arg_block_index_list_t) + sizeof (index_list_entry_t);
+   arg_block_index_list_t * list =
+      ode_create_ArgBlock_port_index (1, req_len);
+   ASSERT_TRUE (list);
+   list->entries[0].index    = 30;
+   list->entries[0].subindex = 0;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_PORT_NUM_INVALID,
+      SMI_ParamReadBatch_req (
+         0,
+         IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+         req_len,
+         (arg_block_t *)list));
+
+   free (list);
+}
+
+TEST_F (ODETest, ParamReadBatch_wrong_arg_block_id)
+{
+   const uint16_t req_len =
+      sizeof (arg_block_index_list_t) + sizeof (index_list_entry_t);
+   arg_block_index_list_t * list =
+      ode_create_ArgBlock_port_index (1, req_len);
+   ASSERT_TRUE (list);
+   list->arg_block.id        = IOLINK_ARG_BLOCK_ID_OD_RD;
+   list->entries[0].index    = 30;
+   list->entries[0].subindex = 0;
+
+   ode_start (port);
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_ParamReadBatch_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+         req_len,
+         (arg_block_t *)list));
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   ode_verify_smi_err (
+      IOLINK_ARG_BLOCK_ID_OD_RD,
+      IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+      IOLINK_SMI_ERRORTYPE_ARGBLOCK_NOT_SUPPORTED);
+
+   free (list);
+}
+
+TEST_F (ODETest, ParamReadBatch_malformed_index_list_length)
+{
+   /* arg_block_len with one extra byte beyond a single entry is not aligned to
+    * sizeof(index_list_entry_t), so count cannot be an integer — invalid. */
+   const uint16_t misaligned_len =
+      sizeof (arg_block_index_list_t) + sizeof (index_list_entry_t) + 1;
+   arg_block_index_list_t * list =
+      ode_create_ArgBlock_port_index (1, misaligned_len);
+   ASSERT_TRUE (list);
+   list->entries[0].index    = 32;
+   list->entries[0].subindex = 0;
+
+   ode_start (port);
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_ParamReadBatch_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+         misaligned_len,
+         (arg_block_t *)list));
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   ode_verify_smi_err (
+      IOLINK_ARG_BLOCK_ID_INDEX_LIST,
+      IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+      IOLINK_SMI_ERRORTYPE_ARGBLOCK_LENGTH_INVALID);
+
+   free (list);
+}
+
+TEST_F (ODETest, ParamReadBatch_zero_entry_count)
+{
+   const uint16_t header_only_len = sizeof (arg_block_index_list_t);
+   const uint16_t buffer_len =
+      sizeof (arg_block_index_list_t) + sizeof (index_list_entry_t);
+   arg_block_index_list_t * list =
+      ode_create_ArgBlock_port_index (1, buffer_len);
+   ASSERT_TRUE (list);
+   list->entries[0].index    = 64;
+   list->entries[0].subindex = 0;
+
+   ode_start (port);
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_ParamReadBatch_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+         header_only_len, /* count = (header_only_len - header) / entry_size = 0
+                           */
+         (arg_block_t *)list));
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   ode_verify_smi_err (
+      IOLINK_ARG_BLOCK_ID_INDEX_LIST,
+      IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
+      IOLINK_SMI_ERRORTYPE_ARGBLOCK_LENGTH_INVALID);
+
+   EXPECT_EQ (mock_iolink_al_read_req_cnt, 0);
+
+   free (list);
 }
 
 /* TODO test:
@@ -932,19 +1226,28 @@ TEST_F (ODETest, Ode_DeviceWrite_inactive)
 
 TEST_F (ODETest, Ode_ParamReadBatch_inactive)
 {
-   arg_block_test_t arg_block;
+   const uint8_t entry_count = 2;
+   const uint16_t buffer_len = 64;
+   arg_block_index_list_t * list =
+      ode_create_ArgBlock_port_index (entry_count, buffer_len);
+   ASSERT_TRUE (list);
 
-   arg_block.arg_block.id = IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST;
+   list->entries[0].index    = 32;
+   list->entries[0].subindex = 0;
+   list->entries[1].index    = 33;
+   list->entries[1].subindex = 2;
 
    EXPECT_EQ (ODE_STATE_Inactive, ode_get_state (port));
 
+   const uint16_t req_len = sizeof (arg_block_index_list_t) +
+                            entry_count * sizeof (index_list_entry_t);
    EXPECT_EQ (
       IOLINK_ERROR_NONE,
       SMI_ParamReadBatch_req (
          portnumber,
          IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
-         sizeof (arg_block_test_t),
-         &arg_block.arg_block));
+         req_len,
+         (arg_block_t *)list));
    mock_iolink_job.callback (&mock_iolink_job);
    EXPECT_EQ (ODE_STATE_Inactive, ode_get_state (port));
 
@@ -954,38 +1257,9 @@ TEST_F (ODETest, Ode_ParamReadBatch_inactive)
    EXPECT_EQ (mock_iolink_al_write_req_cnt, 0);
 
    ode_verify_smi_err (
-      IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST,
+      IOLINK_ARG_BLOCK_ID_INDEX_LIST,
       IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
-      IOLINK_SMI_ERRORTYPE_SERVICE_NOT_SUPPORTED);
-}
-
-TEST_F (ODETest, Ode_ParamReadBatch_not_supported)
-{
-   arg_block_test_t arg_block;
-
-   arg_block.arg_block.id = IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST;
-
-   ode_start (port);
-
-   EXPECT_EQ (
-      IOLINK_ERROR_NONE,
-      SMI_ParamReadBatch_req (
-         portnumber,
-         IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
-         sizeof (arg_block_test_t),
-         &arg_block.arg_block));
-   mock_iolink_job.callback (&mock_iolink_job);
-   EXPECT_EQ (ODE_STATE_ODactive, ode_get_state (port));
-
-   EXPECT_EQ (mock_iolink_smi_cnf_cnt, 0);
-   EXPECT_EQ (mock_iolink_smi_joberror_cnt, 1);
-   EXPECT_EQ (mock_iolink_al_read_req_cnt, 0);
-   EXPECT_EQ (mock_iolink_al_write_req_cnt, 0);
-
-   ode_verify_smi_err (
-      IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST,
-      IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
-      IOLINK_SMI_ERRORTYPE_SERVICE_NOT_SUPPORTED);
+      IOLINK_SMI_ERRORTYPE_IDX_NOTAVAIL);
 }
 
 TEST_F (ODETest, Ode_ParamReadBatch_busy)
@@ -1007,8 +1281,7 @@ TEST_F (ODETest, Ode_ParamReadBatch_busy)
    arg_block_od_first->subindex     = subindex;
    arg_block_od_first->data[0]      = 2;
 
-   arg_block_readbatch.arg_block.id =
-      IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST;
+   arg_block_readbatch.arg_block.id = IOLINK_ARG_BLOCK_ID_INDEX_LIST;
 
    ode_start (port);
 
@@ -1041,9 +1314,9 @@ TEST_F (ODETest, Ode_ParamReadBatch_busy)
       EXPECT_EQ (mock_iolink_smi_cnf_cnt, 0);
       EXPECT_EQ (mock_iolink_smi_joberror_cnt, 1 + i);
       ode_verify_smi_err (
-         IOLINK_ARG_BLOCK_ID_PORT_INXDEX_LIST,
+         IOLINK_ARG_BLOCK_ID_INDEX_LIST,
          IOLINK_ARG_BLOCK_ID_DEV_PAR_BAT,
-         IOLINK_SMI_ERRORTYPE_SERVICE_NOT_SUPPORTED);
+         IOLINK_SMI_ERRORTYPE_SERVICE_TEMP_UNAVAILABLE);
    }
 
    mock_iolink_al_read_cnf_cb (port, sizeof (data), data, IOLINK_SMI_ERRORTYPE_NONE);

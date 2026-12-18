@@ -145,6 +145,9 @@ typedef struct iolink_sm_port
    iolink_smp_parameterlist_t config_paramlist;
    iolink_smp_parameterlist_t real_paramlist;
    iolink_dev_com_t dev_com;
+   iolink_mode_vl_t mode_v1_preoperate;
+   iolink_mode_vl_t mode_v1_operate;
+   uint8_t master_mincycle;
    uint8_t dl_addr;
    uint8_t CompRetry;
    iolink_fsm_sm_event_t error_event;
@@ -170,9 +173,12 @@ void DL_Write_Devicemode_cnf (
  * This function initialises the SM state-machine for one IO-Link port and
  * should be called when the stack is started.
  *
- * @param port           port handle
+ * @param port            port handle
+ * @param mincycle        minimum cycle time enforced by the master
+ *                        hardware/platform, encoded per Table B.3,
+ *                        or 0 if none
  */
-void iolink_sm_init (iolink_port_t * port);
+void iolink_sm_init (iolink_port_t * port, uint8_t mincycle);
 
 #ifdef __cplusplus
 }

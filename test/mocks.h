@@ -30,6 +30,9 @@ extern "C" {
 extern uint8_t mock_iolink_revisionid;
 extern uint8_t mock_iolink_master_cycletime;
 extern uint8_t mock_iolink_min_cycletime;
+extern uint8_t mock_iolink_mseq_cap;
+extern uint8_t mock_iolink_pdi;
+extern uint8_t mock_iolink_pdo;
 extern uint16_t mock_iolink_vendorid;
 extern uint32_t mock_iolink_deviceid;
 extern uint16_t mock_iolink_functionid;
@@ -76,6 +79,7 @@ extern uint8_t mock_iolink_pd_start_cnt;
 extern uint8_t mock_iolink_pd_stop_cnt;
 extern diag_entry_t mock_iolink_al_events[6];
 extern iolink_sm_portmode_t mock_iolink_sm_portmode;
+extern uint8_t mock_iolink_dl_setmode_operate_cnt;
 extern iolink_smp_parameterlist_t mock_iolink_cfg_paraml;
 
 extern arg_block_t * mock_iolink_smi_arg_block;

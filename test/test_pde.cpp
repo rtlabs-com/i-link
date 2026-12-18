@@ -345,7 +345,7 @@ TEST_F (PDETest, pde_PDIn)
    pde_verify_smi_in (
       ref_arg_block_id,
       exp_exp_arg_block_id,
-      IOLINK_PORT_QUALIFIER_INFO_PQ_INVALID,
+      0,
       sizeof (arg_block_pdin_head_t) + exp_data_len,
       data,
       exp_data_len);
@@ -369,7 +369,7 @@ TEST_F (PDETest, pde_PDIn)
    pde_verify_smi_in (
       ref_arg_block_id,
       exp_exp_arg_block_id,
-      IOLINK_PORT_QUALIFIER_INFO_PQ_VALID,
+      IOLINK_PORT_QUALIFIER_INFO_PQ,
       sizeof (arg_block_pdin_head_t) + exp_data_len,
       data,
       exp_data_len);
@@ -412,7 +412,7 @@ TEST_F (PDETest, pde_PDInOut)
    pde_verify_smi_in_out (
       ref_arg_block_id,
       exp_exp_arg_block_id,
-      IOLINK_PORT_QUALIFIER_INFO_PQ_VALID,
+      IOLINK_PORT_QUALIFIER_INFO_PQ,
       exp_output_enable,
       sizeof (arg_block_pdinout_head_t) + 1 + exp_pdin_data_len + 1,
       pdin_data,
@@ -443,7 +443,7 @@ TEST_F (PDETest, pde_PDInOut)
    pde_verify_smi_in_out (
       ref_arg_block_id,
       exp_exp_arg_block_id,
-      IOLINK_PORT_QUALIFIER_INFO_PQ_VALID,
+      IOLINK_PORT_QUALIFIER_INFO_PQ,
       exp_output_enable,
       sizeof (arg_block_pdinout_head_t) + 1 + exp_pdin_data_len + 1 +
          exp_pdout_data_len,
@@ -477,7 +477,7 @@ TEST_F (PDETest, pde_PDInOut)
    pde_verify_smi_in_out (
       ref_arg_block_id,
       exp_exp_arg_block_id,
-      IOLINK_PORT_QUALIFIER_INFO_PQ_VALID,
+      IOLINK_PORT_QUALIFIER_INFO_PQ,
       exp_output_enable,
       sizeof (arg_block_pdinout_head_t) + 1 + exp_pdin_data_len + 1 +
          exp_pdout_data_len,

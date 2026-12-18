@@ -72,12 +72,18 @@ int main (int argc, char ** argv)
          .mode = &mode_ch[0],
          .drv  = hw,
          .arg  = (void *)0,
+#ifdef ILINK_USB_MODE_ENABLE
+         .mincycle = 0x80, /* 32 ms, limited by slow USB interface */
+#endif
       },
       {
          .name = "/iolink0/1",
          .mode = &mode_ch[1],
          .drv  = hw,
          .arg  = (void *)1,
+#ifdef ILINK_USB_MODE_ENABLE
+         .mincycle = 0x80, /* 32 ms, limited by slow USB interface */
+#endif
       },
    };
 

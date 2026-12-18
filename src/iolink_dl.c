@@ -20,6 +20,7 @@
  * DL_WriteParam_cnf, DL_ISDUTransport_cnf
  */
 #include "iolink_al.h"
+#include "iolink_isdu.h"
 #include "iolink_pl.h"
 /* iolink_pl_init_sdci, iolink_pl_get_data, iolink_pl_get_error,
  * iolink_pl_get_baudrate, iolink_pl_get_cycletime, iolink_pl_handler,
@@ -78,23 +79,14 @@ static const char * const iolink_dl_mh_st_literals[] = {
    "ERRORHANDLING_17",
 };
 
-static uint32_t get_T_initcyc (iolink_dl_t * dl);
-static uint8_t calcCHKPDU (uint8_t * data, uint8_t length);
-static iolink_controlcode_t getCKSPDIn (iolink_dl_t * dl);
-static bool getCKSEvFlag (iolink_dl_t * dl);
-static bool valid_isdu_checksum (iolink_dl_t * dl);
-static iservice_t get_isdu_iserv (iolink_dl_t * dl);
-static uint8_t get_isdu_len (iolink_dl_t * dl);
-static bool get_isdu_total_len (iolink_dl_t * dl, uint8_t * isdu_total_len);
-static bool get_isdu_data_length (iolink_dl_t * dl, uint8_t * isdu_data_length);
-static uint8_t * get_isdu_response_data (iolink_dl_t * dl);
-static uint8_t get_isdu_total_segments (iolink_dl_t * dl);
-static bool valid_isdu_header (iolink_dl_t * dl);
+static uint32_t get_T_initcyc (iolink_baudrate_t baudrate);
+static iolink_controlcode_t getCKSPDIn (uint8_t cks);
+static bool getCKSEvFlag (uint8_t cks);
 static void start_timer_initcyc (iolink_dl_t * dl);
-static void isdu_timer_reset (iolink_dl_t * dl);
-static void isdu_timer_start (iolink_dl_t * dl);
-static bool isdu_timer_elapsed (iolink_dl_t * dl);
-static void interleave_reset_od_sizes (iolink_dl_t * dl);
+static void isdu_timer_reset (isdu_h_t * isdu_handler);
+static void isdu_timer_start (isdu_h_t * isdu_handler);
+static bool isdu_timer_elapsed (const isdu_h_t * isdu_handler);
+static void interleave_reset_od_sizes (od_handler_t * od_handler);
 static void set_mseq_change (iolink_dl_t * dl);
 static void CH_Conf (iolink_port_t * port, CHCmd_t cmd);
 static void OH_Conf (iolink_port_t * port, OHCmd_t cmd);
@@ -199,6 +191,7 @@ static void iolink_dl_isdu_h_sm_isdu_error4 (iolink_port_t * port);
 static void iolink_dl_isdu_h_sm_isdu_response5 (iolink_port_t * port);
 static void iolink_dl_isdu_h_sm_enter_isduerror4 (iolink_port_t * port);
 static void iolink_dl_isdu_h_sm_reception_complete (iolink_port_t * port);
+static void iolink_dl_isdu_h_sm_segment_received (iolink_port_t * port);
 
 /* State machine of the Master command handler */
 static void iolink_dl_cmd_h_sm (iolink_port_t * port);
@@ -212,11 +205,11 @@ static void iolink_dl_ev_h_sm_read_event2_for_device_status_code (iolink_port_t 
 static void iolink_dl_ev_h_sm_read_event2_for_device_event_memory_byte (iolink_port_t * port);
 static void iolink_dl_ev_h_sm_signal_event3 (iolink_port_t * port);
 
-static uint32_t get_T_initcyc (iolink_dl_t * dl)
+static uint32_t get_T_initcyc (iolink_baudrate_t baudrate)
 {
    uint32_t us = 0;
 
-   switch (dl->baudrate)
+   switch (baudrate)
    {
    case IOLINK_BAUDRATE_COM1:
       us = 100 * T_BIT_COM1_NS;
@@ -234,145 +227,65 @@ static uint32_t get_T_initcyc (iolink_dl_t * dl)
    return (us / 1000) + 1;
 }
 
-static uint8_t calcCHKPDU (uint8_t * data, uint8_t length)
+static iolink_controlcode_t getCKSPDIn (uint8_t cks)
 {
-   uint8_t idx, chksum = 0;
-
-   if (length > 0)
-   {
-      chksum = data[0];
-
-      for (idx = 1; idx < length; idx++)
-      {
-         chksum ^= data[idx];
-      }
-   }
-
-   return chksum;
+   return ((cks & BIT (6)) != 0) ? IOLINK_CONTROLCODE_INVALID
+                                 : IOLINK_CONTROLCODE_VALID;
 }
 
-static iolink_controlcode_t getCKSPDIn (iolink_dl_t * dl)
+static bool getCKSEvFlag (uint8_t cks)
 {
-   return ((dl->message_handler.cks & BIT (6)) != 0) ? IOLINK_CONTROLCODE_INVALID
-                                                     : IOLINK_CONTROLCODE_VALID;
+   return ((cks & BIT (7)) != 0);
 }
-
-static bool getCKSEvFlag (iolink_dl_t * dl)
+/**
+ * Check and decode the header of a received ISDU response
+ *
+ * Called after each received segment. With a one octet OD, ExtLength is not
+ * received until the second segment. Until then the ISDU is taken to be as
+ * long as its header, so that the rest of the header is received before the
+ * real length is decoded.
+ *
+ * @param isdu_handler  ISDU handler
+ * @param od_len        number of On-request Data octets per message
+ * @return              false if the header or the length is not permitted
+ */
+static bool isdu_decode_response_header (isdu_h_t * isdu_handler, uint8_t od_len)
 {
-   return ((dl->message_handler.cks & BIT (7)) != 0);
-}
+   uint16_t received_len = isdu_handler->current_isdu_seg * od_len;
+   uint8_t header_len;
+   uint8_t total_len;
 
-static bool valid_isdu_checksum (iolink_dl_t * dl)
-{
-   return (
-      calcCHKPDU (dl->isdu_handler.isdu_data, dl->isdu_handler.total_isdu_len) ==
-      0);
-}
-
-static iservice_t get_isdu_iserv (iolink_dl_t * dl)
-{
-   return ((dl->isdu_handler.isdu_data[0] >> 4) & 0x0F);
-}
-
-static uint8_t get_isdu_len (iolink_dl_t * dl)
-{
-   return (dl->isdu_handler.isdu_data[0] & 0x0F);
-}
-
-static bool get_isdu_total_len (iolink_dl_t * dl, uint8_t * isdu_total_len)
-{
-   uint8_t len = get_isdu_len (dl);
-
-   if (len == 1)
-   {
-      len = dl->isdu_handler.isdu_data[1];
-   }
-
-   if ((len < 2) || (len == 16))
+   if (!iolink_isdu_valid_response_header (
+          isdu_handler->isdu_data,
+          isdu_handler->data_dir_read))
    {
       return false;
    }
 
-   *isdu_total_len = len;
+   header_len = iolink_isdu_response_header_len (isdu_handler->isdu_data);
 
-   return true;
-}
-
-static bool get_isdu_data_length (iolink_dl_t * dl, uint8_t * isdu_data_length)
-{
-   uint8_t ohlen = 2;
-   uint8_t isdu_tot_len;
-
-   if (!get_isdu_total_len (dl, &isdu_tot_len))
+   if (received_len < header_len)
+   {
+      /* ExtLength not received yet */
+      total_len = header_len;
+   }
+   else if (!iolink_isdu_response_total_len (isdu_handler->isdu_data, &total_len))
    {
       return false;
    }
 
-   if (get_isdu_len (dl) == 1)
-   {
-      ohlen = 3;
-   }
-
-   *isdu_data_length = isdu_tot_len - ohlen;
+   isdu_handler->total_isdu_len = total_len;
+   isdu_handler->total_isdu_seg = iolink_isdu_segments (total_len, od_len);
 
    return true;
-}
-
-static uint8_t * get_isdu_response_data (iolink_dl_t * dl)
-{
-   uint8_t offset = (get_isdu_len (dl) == 1) ? 2 : 1;
-
-   return &dl->isdu_handler.isdu_data[offset];
-}
-
-static uint8_t get_isdu_total_segments (iolink_dl_t * dl)
-{
-   return (dl->isdu_handler.total_isdu_len + dl->message_handler.od_len - 1) /
-          dl->message_handler.od_len;
-}
-
-static bool valid_isdu_header (iolink_dl_t * dl)
-{
-   iservice_t iserv = get_isdu_iserv (dl);
-   uint8_t len      = get_isdu_len (dl);
-   bool result      = false;
-
-   if (iserv == IOL_ISERVICE_DEVICE_NO_SERVICE)
-   {
-      result = (len > 1) ? false : true;
-   }
-   else if (
-      (iserv == IOL_ISERVICE_DEVICE_WRITE_RESPONSE_NEG) ||
-      (iserv == IOL_ISERVICE_DEVICE_WRITE_RESPONSE_POS) ||
-      (iserv == IOL_ISERVICE_DEVICE_READ_RESPONSE_NEG) ||
-      (iserv == IOL_ISERVICE_DEVICE_READ_RESPONSE_POS))
-   {
-      if (
-         ((len == 0) || (len > 15)) ||
-         (dl->isdu_handler.data_dir_read &&
-          ((iserv == IOL_ISERVICE_DEVICE_WRITE_RESPONSE_NEG) ||
-           (iserv == IOL_ISERVICE_DEVICE_WRITE_RESPONSE_POS))) ||
-         (!dl->isdu_handler.data_dir_read &&
-          ((iserv == IOL_ISERVICE_DEVICE_READ_RESPONSE_NEG) ||
-           (iserv == IOL_ISERVICE_DEVICE_READ_RESPONSE_POS))))
-      {
-         result = false;
-      }
-      else
-      {
-         result = true;
-      }
-   }
-
-   return result;
 }
 
 static void start_timer_initcyc (iolink_dl_t * dl)
 {
-   uint32_t timer_val = get_T_initcyc (dl);
+   uint32_t timer_val = get_T_initcyc (dl->baudrate);
    os_timer_stop (dl->timer);
 
-#ifdef __rtk__
+#if defined(__rtk__) || defined(INC_FREERTOS_H)
    if (timer_val < 1000)
    {
       // For COM3 will get_T_initcyc return 435, this is divided by 1000 -> 0
@@ -390,34 +303,34 @@ static void start_timer_initcyc (iolink_dl_t * dl)
    dl->timer_type = IOL_DL_TIMER_TINITCYC_MH;
 }
 
-static void isdu_timer_reset (iolink_dl_t * dl)
+static void isdu_timer_reset (isdu_h_t * isdu_handler)
 {
-   dl->isdu_handler.isdu_timer = 0;
+   isdu_handler->isdu_timer = 0;
 }
 
-static void isdu_timer_start (iolink_dl_t * dl)
+static void isdu_timer_start (isdu_h_t * isdu_handler)
 {
-   dl->isdu_handler.isdu_timer = os_get_current_time_us();
+   isdu_handler->isdu_timer = os_get_current_time_us();
 
-   if (dl->isdu_handler.isdu_timer == 0)
+   if (isdu_handler->isdu_timer == 0)
    {
       // Timer value 0 is used as timer off
-      dl->isdu_handler.isdu_timer = 1;
+      isdu_handler->isdu_timer = 1;
    }
 }
 
-static bool isdu_timer_elapsed (iolink_dl_t * dl)
+static bool isdu_timer_elapsed (const isdu_h_t * isdu_handler)
 {
    return (
-      ((os_get_current_time_us() - dl->isdu_handler.isdu_timer) >
+      ((os_get_current_time_us() - isdu_handler->isdu_timer) >
        IOLINK_ISDU_RESPONSE_TIME) &&
-      (dl->isdu_handler.isdu_timer != 0));
+      (isdu_handler->isdu_timer != 0));
 }
 
-static void interleave_reset_od_sizes (iolink_dl_t * dl)
+static void interleave_reset_od_sizes (od_handler_t * od_handler)
 {
-   dl->od_handler.od_rxlen = 0;
-   dl->od_handler.od_txlen = 0;
+   od_handler->od_rxlen = 0;
+   od_handler->od_txlen = 0;
 }
 
 static void set_mseq_change (iolink_dl_t * dl)
@@ -818,7 +731,7 @@ static void iolink_dl_message_h_sm_startup2 (iolink_port_t * port)
 #if IOLINK_HW == IOLINK_HW_MAX14819
       if (dl->tinitcyc++ < 4)
       {
-         os_usleep ((get_T_initcyc (dl) + 4000) / 2);
+         os_usleep ((get_T_initcyc (dl->baudrate) + 4000) / 2);
       }
       PL_Transfer_req (
          port,
@@ -1015,7 +928,7 @@ static void iolink_dl_message_h_sm_await_reply9 (iolink_port_t * port)
    {
       // ODTrig
       dl->od_handler.trigger = IOL_TRIGGERED_DEVICE_MESSAGE;
-      EventFlag_ind (dl, getCKSEvFlag (dl));
+      EventFlag_ind (dl, getCKSEvFlag (dl->message_handler.cks));
       iolink_dl_od_h_sm (port);
 
       if (dl->isdu_handler.state == IOL_DL_ISDUH_ST_IDLE_1)
@@ -1239,8 +1152,8 @@ static void iolink_dl_message_h_sm_await_reply16 (iolink_port_t * port)
    {
       dl->message_handler.cks =
          dl->rxbuffer[dl->od_handler.od_rxlen + dl->pd_handler.pd_rxlen];
-      EventFlag_ind (dl, getCKSEvFlag (dl));
-      PDInStatus_ind (port, getCKSPDIn (dl));
+      EventFlag_ind (dl, getCKSEvFlag (dl->message_handler.cks));
+      PDInStatus_ind (port, getCKSPDIn (dl->message_handler.cks));
 
       if (dl->message_handler.interleave != IOL_DL_INTERLEAVE_OD)
       {
@@ -1347,13 +1260,13 @@ static void iolink_dl_message_h_sm_error_handling17 (iolink_port_t * port)
             iolink_dl_mh_st_literals[dl->message_handler.state]);
          dl->message_handler.cks =
             dl->rxbuffer[dl->od_handler.od_rxlen + dl->pd_handler.pd_rxlen];
-         PDInStatus_ind (port, getCKSPDIn (dl));
+         PDInStatus_ind (port, getCKSPDIn (dl->message_handler.cks));
          // PD Trig
          dl->pd_handler.trigger = IOL_TRIGGERED_DEVICE_MESSAGE;
          iolink_dl_pd_h_sm (port);
          // OD Trig
          dl->od_handler.trigger = IOL_TRIGGERED_DEVICE_MESSAGE;
-         EventFlag_ind (dl, getCKSEvFlag (dl));
+         EventFlag_ind (dl, getCKSEvFlag (dl->message_handler.cks));
          iolink_dl_od_h_sm (port);
          dl->message_handler.state = IOL_DL_MH_ST_OPERATE_12; // T34
       }
@@ -1537,7 +1450,7 @@ static void iolink_dl_pd_h_sm_pd_in_interleave2 (iolink_port_t * port)
          dl->pd_handler.pd_address,
          0,
          NULL);
-      interleave_reset_od_sizes (dl);
+      interleave_reset_od_sizes (&dl->od_handler);
    }
    else if (dl->pd_handler.trigger == IOL_TRIGGERED_DEVICE_MESSAGE)
    {
@@ -1591,7 +1504,7 @@ static void iolink_dl_pd_h_sm_pd_out_interleave3 (iolink_port_t * port)
          dl->pd_handler.pd_address,
          0,
          NULL);
-      interleave_reset_od_sizes (dl);
+      interleave_reset_od_sizes (&dl->od_handler);
       dl->pd_handler.pd_address += 2;
    }
    else if (dl->pd_handler.trigger == IOL_TRIGGERED_DEVICE_MESSAGE)
@@ -1675,7 +1588,7 @@ static void iolink_dl_isdu_h_sm_isdu_error4 (iolink_port_t * port)
       iservice_t qualifier    = IOL_ISERVICE_MASTER_NO_SERVICE;
       iolink_status_t errinfo = IOLINK_STATUS_INVALID;
 
-      if (isdu_timer_elapsed (dl))
+      if (isdu_timer_elapsed (&dl->isdu_handler))
       {
          errinfo = IOLINK_STATUS_ISDU_TIMEOUT;
       }
@@ -1687,9 +1600,11 @@ static void iolink_dl_isdu_h_sm_isdu_error4 (iolink_port_t * port)
       {
          errinfo = IOLINK_STATUS_ISDU_ABORT;
       }
-      else if (!valid_isdu_header (dl))
+      else if (!iolink_isdu_valid_response_header (
+                  dl->isdu_handler.isdu_data,
+                  dl->isdu_handler.data_dir_read))
       {
-         qualifier = get_isdu_iserv (dl);
+         qualifier = iolink_isdu_iservice (dl->isdu_handler.isdu_data);
          errinfo   = IOLINK_STATUS_ISDU_ILLEGAL_SERVICE_PRIMITIVE;
       }
 
@@ -1727,40 +1642,64 @@ static void iolink_dl_isdu_h_sm_enter_isduerror4 (iolink_port_t * port)
 static void iolink_dl_isdu_h_sm_reception_complete (iolink_port_t * port)
 {
    iolink_dl_t * dl = iolink_get_dl_ctx (port);
-   uint8_t isdu_data_length;
+   iolink_status_t errinfo = IOLINK_STATUS_NO_ERROR;
+   const uint8_t * data;
+   uint8_t data_len;
 
-   if (!get_isdu_data_length (dl, &isdu_data_length))
+   if (iolink_isdu_checksum (dl->isdu_handler.isdu_data, dl->isdu_handler.total_isdu_len) != 0)
    {
-      DL_ISDUTransport_cnf (
-         port,
-         get_isdu_response_data (dl),
-         0,
-         get_isdu_iserv (dl),
-         IOLINK_STATUS_INVALID);
+      // Checksum error. Signal to AL, but continue without sending ABORT to
+      // device
+      errinfo = IOLINK_STATUS_ISDU_CHECKSUM_ERROR;
    }
-   else
-   {
-      iolink_status_t errinfo = IOLINK_STATUS_NO_ERROR;
 
-      if (!valid_isdu_checksum (dl))
-      {
-         // Checksum error. Signal to AL, but continue without sending ABORT to
-         // device
-         errinfo = IOLINK_STATUS_ISDU_CHECKSUM_ERROR;
-      }
+   iolink_isdu_response_data (
+      dl->isdu_handler.isdu_data,
+      dl->isdu_handler.total_isdu_len,
+      &data,
+      &data_len);
 
-      DL_ISDUTransport_cnf (
-         port,
-         get_isdu_response_data (dl),
-         isdu_data_length,
-         get_isdu_iserv (dl),
-         errinfo);
-   }
+   DL_ISDUTransport_cnf (
+      port,
+      data,
+      data_len,
+      iolink_isdu_iservice (dl->isdu_handler.isdu_data),
+      errinfo);
 
    dl->isdu_handler.current_isdu_seg = 0;
    dl->isdu_handler.total_isdu_seg   = 0;
    dl->message_handler.rwcmd         = IOL_MHRW_NONE;
    dl->isdu_handler.state            = IOL_DL_ISDUH_ST_IDLE_1; // T8
+}
+
+/**
+ * Handle a received ISDU response segment
+ *
+ * Updates the total length, which may change when ExtLength is received,
+ * and completes the reception once all segments are received.
+ *
+ * @param port  Port handle
+ */
+static void iolink_dl_isdu_h_sm_segment_received (iolink_port_t * port)
+{
+   iolink_dl_t * dl = iolink_get_dl_ctx (port);
+
+   isdu_timer_reset (&dl->isdu_handler);
+
+   if (!isdu_decode_response_header (&dl->isdu_handler, dl->message_handler.od_len))
+   {
+      iolink_dl_isdu_h_sm_enter_isduerror4 (port); // T9, T10
+      return;
+   }
+
+   if (dl->isdu_handler.current_isdu_seg >= dl->isdu_handler.total_isdu_seg)
+   {
+      iolink_dl_isdu_h_sm_reception_complete (port); // T6, T8
+   }
+   else
+   {
+      dl->isdu_handler.state = IOL_DL_ISDUH_ST_ISDURESPONSE_5; // T6, T7
+   }
 }
 
 static void iolink_dl_isdu_h_sm_inactive0 (iolink_port_t * port)
@@ -1893,7 +1832,7 @@ static void iolink_dl_isdu_h_sm_isdu_request2 (iolink_port_t * port)
    {
       if (dl->isdu_handler.current_isdu_seg >= dl->isdu_handler.total_isdu_seg)
       {
-         isdu_timer_start (dl);
+         isdu_timer_start (&dl->isdu_handler);
          dl->isdu_handler.current_isdu_seg = 0;
          dl->isdu_handler.state = IOL_DL_ISDUH_ST_ISDUWAIT_3; // T4
       }
@@ -1918,10 +1857,10 @@ static void iolink_dl_isdu_h_sm_isdu_wait3 (iolink_port_t * port)
 
    if (dl->message_handler.rwcmd == IOL_MHRW_ISDUABORT)
    {
-      isdu_timer_reset (dl);
+      isdu_timer_reset (&dl->isdu_handler);
       iolink_dl_isdu_h_sm_enter_isduerror4 (port); // T17
    }
-   else if (isdu_timer_elapsed (dl) || (dl->mode_handler.mhinfo == IOLINK_MHINFO_COMLOST))
+   else if (isdu_timer_elapsed (&dl->isdu_handler) || (dl->mode_handler.mhinfo == IOLINK_MHINFO_COMLOST))
    {
       iolink_dl_isdu_h_sm_enter_isduerror4 (port); // T9
    }
@@ -1957,35 +1896,13 @@ static void iolink_dl_isdu_h_sm_isdu_wait3 (iolink_port_t * port)
             "DL (%u): %s: ISDUWait. No service!\n",
             iolink_get_portnumber (port),
             __func__);
-         isdu_timer_reset (dl);
+         isdu_timer_reset (&dl->isdu_handler);
          iolink_dl_isdu_h_sm_enter_isduerror4 (port); // T9
       }
       else
       {
-         if (!valid_isdu_header (dl))
-         {
-            isdu_timer_reset (dl);
-            iolink_dl_isdu_h_sm_enter_isduerror4 (port); // T9
-         }
-         else
-         {
-            uint8_t isdu_total_len = 0;
-            get_isdu_total_len (dl, &isdu_total_len);
-            dl->isdu_handler.total_isdu_len   = isdu_total_len;
-            dl->isdu_handler.current_isdu_seg = 1;
-            dl->isdu_handler.total_isdu_seg   = get_isdu_total_segments (dl);
-
-            isdu_timer_reset (dl);
-
-            if (dl->isdu_handler.current_isdu_seg >= dl->isdu_handler.total_isdu_seg)
-            {
-               iolink_dl_isdu_h_sm_reception_complete (port); // T6, T8
-            }
-            else
-            {
-               dl->isdu_handler.state = IOL_DL_ISDUH_ST_ISDURESPONSE_5; // T6
-            }
-         }
+         dl->isdu_handler.current_isdu_seg = 1;
+         iolink_dl_isdu_h_sm_segment_received (port);
       }
    }
    else
@@ -2022,21 +1939,17 @@ static void iolink_dl_isdu_h_sm_isdu_response5 (iolink_port_t * port)
    }
    else if (dl->od_handler.trigger == IOL_TRIGGERED_DEVICE_MESSAGE)
    {
-      uint8_t isdu_total_len = 0;
-      get_isdu_total_len (dl, &isdu_total_len);
-      dl->isdu_handler.total_isdu_len = isdu_total_len;
-      dl->isdu_handler.total_isdu_seg = get_isdu_total_segments (dl);
-      memcpy (
-         &dl->isdu_handler.isdu_data
-               [dl->isdu_handler.current_isdu_seg * dl->message_handler.od_len],
-         dl->rxbuffer,
-         dl->message_handler.od_len);
-      dl->isdu_handler.current_isdu_seg++; // T7 response
+      uint8_t od_len    = dl->message_handler.od_len;
+      uint8_t cur_pos   = dl->isdu_handler.current_isdu_seg * od_len;
+      uint8_t remaining = dl->isdu_handler.total_isdu_len - cur_pos;
 
-      if (dl->isdu_handler.current_isdu_seg >= dl->isdu_handler.total_isdu_seg)
-      {
-         iolink_dl_isdu_h_sm_reception_complete (port);
-      }
+      // The last segment is padded, only store what belongs to the ISDU
+      memcpy (
+         &dl->isdu_handler.isdu_data[cur_pos],
+         dl->rxbuffer,
+         (remaining < od_len) ? remaining : od_len);
+      dl->isdu_handler.current_isdu_seg++; // T7 response
+      iolink_dl_isdu_h_sm_segment_received (port);
    }
    else
    {
@@ -2144,6 +2057,17 @@ static void iolink_dl_cmd_h_sm (iolink_port_t * port)
          0,
          1,
          &dl->cmd_handler.master_command);
+
+      if (dl->cmd_handler.control_code != IOLINK_CONTROLCODE_DEVICEMODE)
+      {
+         /* We reach this path when output_enable is set to 0, which causes a
+          * request to be sent with a control code other than DEVICEMODE. In
+          * that case, master_command must be cleared. Otherwise, the stack will
+          * generate an unwanted DEVICEMODE confirmation, which can trigger a
+          * COMLOST event.
+          */
+         dl->cmd_handler.master_command = 0;
+      }
       dl->cmd_handler.control_code = IOLINK_CONTROLCODE_NONE;
       dl->cmd_handler.state        = IOL_DL_CMDH_ST_IDLE_1; // T5
       break;
@@ -3215,13 +3139,15 @@ iolink_error_t DL_ISDUTransport_req (
       valuelist->length);
    dataoffset += valuelist->length;
    dl->isdu_handler.isdu_data[dataoffset] =
-      calcCHKPDU (dl->isdu_handler.isdu_data, dataoffset);
+      iolink_isdu_checksum (dl->isdu_handler.isdu_data, dataoffset);
    memset (
       &dl->isdu_handler.isdu_data[dataoffset + 1],
       0,
       IOLINK_ISDU_MAX_SIZE - (dataoffset + 1));
    dl->isdu_handler.total_isdu_len   = valuelist->length + overheadlen;
-   dl->isdu_handler.total_isdu_seg   = get_isdu_total_segments (dl);
+   dl->isdu_handler.total_isdu_seg   = iolink_isdu_segments (
+      dl->isdu_handler.total_isdu_len,
+      dl->message_handler.od_len);
    dl->isdu_handler.current_isdu_seg = 0;
    dl->message_handler.rwcmd         = IOL_MHRW_ISDUTRANSPORT;
    os_mutex_unlock (dl->mtx);
@@ -3485,6 +3411,12 @@ static void iolink_dl_handle_error (iolink_port_t * port)
 #endif
 }
 
+static void iolink_dl_handle_status_event (iolink_port_t * port, iolink_phy_status_t status)
+{
+   iolink_dl_t * dl = iolink_get_dl_ctx (port);
+   iolink_post_job_phy_event (port, 100, status);
+}
+
 static void iolink_dl_handle_timer_timeout (iolink_port_t * port)
 {
    iolink_dl_t * dl = iolink_get_dl_ctx (port);
@@ -3517,11 +3449,13 @@ static void dl_main (void * arg)
    iolink_port_t * port = arg;
    iolink_dl_t * dl     = iolink_get_dl_ctx (port);
 
-   uint32_t mask = IOLINK_PL_EVENT | IOLINK_PL_EVENT_RXRDY |
-                   IOLINK_PL_EVENT_RXERR | IOLINK_PL_EVENT_TXERR |
-                   IOLINK_PL_EVENT_WURQ | IOLINK_DL_EVENT_MDH |
-                   IOLINK_DL_EVENT_MH | IOLINK_DL_EVENT_TIMEOUT |
-                   IOLINK_DL_EVENT_TIMEOUT_TCYC | IOLINK_DL_EVENT_RESET;
+   uint32_t mask =
+      IOLINK_PL_EVENT | IOLINK_PL_EVENT_RXRDY | IOLINK_PL_EVENT_RXERR |
+      IOLINK_PL_EVENT_TXERR | IOLINK_PL_EVENT_WURQ |
+      IOLINK_PL_EVENT_THERMAL_SHUTDOWN | IOLINK_PL_EVENT_TEMPERATURE_WARNING |
+      IOLINK_PL_EVENT_UNDERVOLTAGE | IOLINK_PL_EVENT_SUPPLY_VOLTAGE_WARNING |
+      IOLINK_DL_EVENT_MDH | IOLINK_DL_EVENT_MH | IOLINK_DL_EVENT_TIMEOUT |
+      IOLINK_DL_EVENT_TIMEOUT_TCYC | IOLINK_DL_EVENT_RESET;
    uint32_t event_timeout = (uint32_t)-1;
 
    /* Main loop */
@@ -3568,8 +3502,26 @@ static void dl_main (void * arg)
             iolink_dl_wurq_recv (port);
          }
 
-         if (dl->triggered_events & IOLINK_PL_EVENT_STATUS)
+         if (dl->triggered_events & IOLINK_PL_EVENT_THERMAL_SHUTDOWN)
          {
+            iolink_dl_handle_status_event (port, IOLINK_PHY_STATUS_THERMAL_SHUTDOWN);
+         }
+
+         if (dl->triggered_events & IOLINK_PL_EVENT_TEMPERATURE_WARNING)
+         {
+            iolink_dl_handle_status_event (
+               port,
+               IOLINK_PHY_STATUS_TEMPERATURE_WARNING);
+         }
+
+         if (dl->triggered_events & IOLINK_PL_EVENT_UNDERVOLTAGE)
+         {
+            iolink_dl_handle_status_event (port, IOLINK_PHY_STATUS_UNDERVOLTAGE_LOCKOUT);
+         }
+
+         if (dl->triggered_events & IOLINK_PL_EVENT_SUPPLY_VOLTAGE_WARNING)
+         {
+            iolink_dl_handle_status_event (port, IOLINK_PHY_STATUS_SUPPLY_VOLTAGE_WARNING);
          }
 
          if (dl->triggered_events & IOLINK_DL_EVENT_MDH)

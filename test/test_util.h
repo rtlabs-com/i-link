@@ -82,6 +82,9 @@ class TestBase : public ::testing::Test
       mock_iolink_revisionid       = IOL_DIR_PARAM_REV_V11;
       mock_iolink_master_cycletime = 0;
       mock_iolink_min_cycletime    = 79;
+      mock_iolink_mseq_cap         = 0;
+      mock_iolink_pdi              = 0;
+      mock_iolink_pdo              = 0;
       mock_iolink_vendorid         = 1171;
       mock_iolink_deviceid         = 0x112345;
       mock_iolink_functionid       = 0x999A;
@@ -92,6 +95,7 @@ class TestBase : public ::testing::Test
       mock_iolink_mastercmd_preop_cnt        = 0;
       mock_iolink_write_devmode_inactive_cnt = 0;
       mock_iolink_write_devmode_operate_cnt  = 0;
+      mock_iolink_dl_setmode_operate_cnt     = 0;
       memset (mock_iolink_al_data, 0, sizeof (mock_iolink_al_data));
       mock_iolink_al_data_len        = 0;
       mock_iolink_al_data_index      = 0;
@@ -273,14 +277,6 @@ inline ::testing::AssertionResult PortConfigMatch (
       return ::testing::AssertionFailure()
              << "deviceid (" << actual->deviceid << ") != expected ("
              << expected->deviceid << ")";
-   if (expected->in_buffer_len != actual->in_buffer_len)
-      return ::testing::AssertionFailure()
-             << "in_buffer_len (" << actual->in_buffer_len << ") != expected ("
-             << expected->in_buffer_len << ")";
-   if (expected->out_buffer_len != actual->out_buffer_len)
-      return ::testing::AssertionFailure()
-             << "out_buffer_len (" << actual->out_buffer_len
-             << ") != expected (" << expected->out_buffer_len << ")";
 
    return ::testing::AssertionSuccess();
 }

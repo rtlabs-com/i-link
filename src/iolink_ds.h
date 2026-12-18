@@ -54,7 +54,7 @@ typedef enum iolink_ds_state
    DS_STATE_CheckActivationState = 0,
    DS_STATE_WaitingOnDSActivity,
    DS_STATE_Off,
-   /* UploadeDownload_2 */
+   /* UpDownload_2 */
    DS_STATE_CheckIdentity,
    DS_STATE_CheckMemSize,
    DS_STATE_CheckUpload,
@@ -191,6 +191,16 @@ iolink_error_t ds_SMI_ParServToDS_req (
    uint16_t arg_block_len,
    arg_block_t * arg_block);
 
+/**
+ * @brief SMI_DSToParServ (Service 11.2.8)
+ * This service retrieves the current Data Storage object from the Master
+ * to back it up to a parameter server.
+ * @param port              Pointer to the IO-Link port instance.
+ * @param exp_arg_block_id  The expected ArgBlockID (0x7000 DS_Data).
+ * @param arg_block_len     Expected length of the response argument block.
+ * @param arg_block         Pointer to the request argument block (VoidBlock).
+ * @return iolink_error_t   IOLINK_ERROR_NONE on success, error code otherwise.
+ */
 iolink_error_t ds_SMI_DSToParServ_req (
    iolink_port_t * port,
    iolink_arg_block_id_t exp_arg_block_id,

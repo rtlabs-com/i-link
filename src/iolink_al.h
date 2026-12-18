@@ -165,7 +165,7 @@ void DL_ReadParam_cnf (iolink_port_t * port, uint8_t value, iolink_status_t erri
 void DL_WriteParam_cnf (iolink_port_t * port, iolink_status_t errinfo);
 void DL_ISDUTransport_cnf (
    iolink_port_t * port,
-   uint8_t * data,
+   const uint8_t * data,
    uint8_t length,
    iservice_t qualifier,
    iolink_status_t errinfo);

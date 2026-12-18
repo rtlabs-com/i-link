@@ -104,8 +104,11 @@ typedef enum iolink_job_type
    IOLINK_JOB_SMI_DEVICE_READ,
    IOLINK_JOB_SMI_PARAM_READ,
    IOLINK_JOB_SMI_PARAM_WRITE,
+   IOLINK_JOB_SMI_DSTO_PARSERV,
 
    IOLINK_JOB_PERIODIC,
+
+   IOLINK_JOB_PHY_EVENT,
 
    IOLINK_JOB_EXIT,
 } iolink_job_type_t;
@@ -118,6 +121,10 @@ typedef struct iolink_job
    void (*callback) (struct iolink_job * job);
    union
    {
+      struct
+      {
+         iolink_phy_status_t status;
+      } phy_event;
       iolink_mhmode_t dl_mode;
       struct
       {
@@ -219,9 +226,12 @@ typedef struct iolink_port_info
    uint8_t revisionid;
    uint8_t cycletime;
    iolink_port_quality_info_t port_quality_info;
+   iolink_port_qualifier_info_t port_qualifier_info;
    iolink_port_status_info_t port_status_info;
    iolink_transmission_rate_t transmission_rate;
    uint8_t serialnumber[16];
+   uint8_t pd_in_len;
+   uint8_t pd_out_len;
 } iolink_port_info_t;
 
 iolink_job_t * iolink_fetch_avail_job (iolink_port_t * port);
@@ -240,6 +250,11 @@ bool iolink_post_job_pd_event (
    uint32_t timeout,
    uint8_t data_len,
    const uint8_t * data);
+
+bool iolink_post_job_phy_event (
+   iolink_port_t * port,
+   uint32_t timeout,
+   iolink_phy_status_t status);
 
 void iolink_smi_cnf (
    iolink_port_t * port,

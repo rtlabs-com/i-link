@@ -200,7 +200,7 @@ int8_t app_smi_pdin (app_port_ctx_t * app_port, bool * valid, uint8_t * pdin)
 
       if (valid != NULL)
       {
-         *valid = !(app_port->pdin.pqi & IOLINK_PORT_QUALIFIER_INFO_PQ_INVALID);
+         *valid = (app_port->pdin.pqi & IOLINK_PORT_QUALIFIER_INFO_PQ) != 0;
 
          iolink_port_t * port =
             iolink_get_port (app_master.master, app_port->portnumber);

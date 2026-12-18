@@ -16,6 +16,7 @@
 #ifdef UNIT_TEST
 #include "mocks.h"
 #define iolink_fetch_avail_job mock_iolink_fetch_avail_job
+#define iolink_fetch_avail_api_job mock_iolink_fetch_avail_api_job
 #define iolink_post_job        mock_iolink_post_job
 #define DS_Ready               mock_DS_Ready
 #define DS_Change              mock_DS_Change
@@ -53,7 +54,7 @@ static const char * const iolink_ds_state_literals[] = {
    "CheckActivationState",
    "WaitingOnDSActivity",
    "Off",
-   /* UploadeDownload_2 */
+   /* UpDownload_2 */
    "CheckIdentity",
    "CheckMemSize",
    "CheckUpload",
@@ -206,9 +207,11 @@ static void ds_startup_cb (iolink_job_t * job);
 static void ds_delete_cb (iolink_job_t * job);
 static void ds_init_cb (iolink_job_t * job);
 static void ds_upload_cb (iolink_job_t * job);
+static void ds_smi_ds_to_parserv_cb (iolink_job_t * job);
 
 /* Other functions */
 static bool ds_check_vid_did (iolink_port_t * port);
+static void ds_clear_master_data (iolink_ds_port_t * ds);
 static void ds_AL_Read_cnf (
    iolink_port_t * port,
    uint8_t len,
@@ -255,17 +258,27 @@ static void ds_AL_Write_ds_cmd_req (
       ds_AL_Write_cnf);
 }
 
+static void ds_clear_master_data (iolink_ds_port_t * ds)
+{
+   ds->master_ds.vid   = 0;
+   ds->master_ds.did   = 0;
+   ds->master_ds.fid   = 0;
+   ds->master_ds.cs    = 0;
+   ds->master_ds.valid = false;
+   ds->master_ds.pos   = 0;
+   ds->master_ds.size  = 0;
+   /* Dont zero size_max since it is only set during initialization. */
+
+   memset (ds->master_ds.data, 0, sizeof (ds->master_ds.data));
+}
+
 static iolink_fsm_ds_event_t ds_delete (
    iolink_port_t * port,
    iolink_fsm_ds_event_t event)
 {
    iolink_ds_port_t * ds = iolink_get_ds_ctx (port);
 
-   ds->master_ds.vid   = 0;
-   ds->master_ds.did   = 0;
-   ds->master_ds.cs    = 0;
-   ds->master_ds.valid = false;
-   ds->master_ds.pos   = 0;
+   ds_clear_master_data (ds);
 
    return DS_EVENT_NONE;
 }
@@ -1144,6 +1157,97 @@ static void ds_upload_cb (iolink_job_t * job)
    iolink_ds_event (job->port, DS_EVENT_UPLOAD);
 }
 
+static void ds_smi_ds_to_parserv_cb (iolink_job_t * job)
+{
+   iolink_port_t * port                   = job->port;
+   iolink_smi_service_req_t * smi_req     = &job->smi_req;
+   iolink_arg_block_id_t ref_arg_block_id = smi_req->arg_block->id;
+   iolink_arg_block_id_t exp_arg_block_id = smi_req->exp_arg_block_id;
+   iolink_ds_port_t * ds                  = iolink_get_ds_ctx (port);
+   iolink_port_info_t * port_info         = iolink_get_port_info (port);
+   arg_block_ds_data_t * response = (arg_block_ds_data_t *)smi_req->arg_block;
+   uint16_t response_len          = sizeof (arg_block_ds_data_t);
+   uint16_t data_size             = 0;
+
+   if (ref_arg_block_id != IOLINK_ARG_BLOCK_ID_VOID_BLOCK)
+   {
+      iolink_smi_joberror_ind (
+         port,
+         exp_arg_block_id,
+         ref_arg_block_id,
+         IOLINK_SMI_ERRORTYPE_ARGBLOCK_NOT_SUPPORTED);
+      return;
+   }
+
+   if (smi_req->arg_block_len < sizeof (arg_block_void_t))
+   {
+      iolink_smi_joberror_ind (
+         port,
+         exp_arg_block_id,
+         ref_arg_block_id,
+         IOLINK_SMI_ERRORTYPE_ARGBLOCK_LENGTH_INVALID);
+      return;
+   }
+
+   if (exp_arg_block_id != IOLINK_ARG_BLOCK_ID_DS_DATA)
+   {
+      iolink_smi_joberror_ind (
+         port,
+         exp_arg_block_id,
+         ref_arg_block_id,
+         IOLINK_SMI_ERRORTYPE_ARGBLOCK_NOT_SUPPORTED);
+      return;
+   }
+
+   if (
+      (port_info->port_status_info == IOLINK_PORT_STATUS_INFO_DI) ||
+      (port_info->port_status_info == IOLINK_PORT_STATUS_INFO_DO) ||
+      (!ds->ds_enable) ||
+      (!ds->master_ds.valid))
+   {
+      ds_clear_master_data (ds);
+   }
+
+   if (smi_req->arg_block_len < response_len)
+   {
+      iolink_smi_joberror_ind (
+         port,
+         exp_arg_block_id,
+         ref_arg_block_id,
+         IOLINK_SMI_ERRORTYPE_MEMORY_OVERRUN);
+      return;
+   }
+
+   response->arg_block.id = IOLINK_ARG_BLOCK_ID_DS_DATA;
+   response->checksum     = ds->master_ds.cs;
+   response->vid          = ds->master_ds.vid;
+   response->did          = ds->master_ds.did;
+   response->fid          = ds->master_ds.fid;
+
+   data_size = ds->master_ds.size;
+   if (data_size > IOLINK_DS_MAX_SIZE)
+   {
+      data_size = IOLINK_DS_MAX_SIZE;
+   }
+
+   if (data_size > 0)
+   {
+      if ((response_len + data_size) > smi_req->arg_block_len)
+      {
+         iolink_smi_joberror_ind (
+            port,
+            exp_arg_block_id,
+            ref_arg_block_id,
+            IOLINK_SMI_ERRORTYPE_MEMORY_OVERRUN);
+         return;
+      }
+      memcpy (response->ds_data, ds->master_ds.data, data_size);
+      response_len += data_size;
+   }
+
+   iolink_smi_cnf (port, ref_arg_block_id, response_len, (arg_block_t *)response);
+}
+
 /* Stack internal API */
 void iolink_ds_init (iolink_port_t * port)
 {
@@ -1256,7 +1360,7 @@ iolink_error_t ds_SMI_ParServToDS_req (
 
       memcpy (ds->master_ds.data, arg_block_ds_data->ds_data, arg_block_ds_data_len);
 
-      ds->master_ds.cs    = 0; // TODO?
+      ds->master_ds.cs    = arg_block_ds_data->checksum;
       ds->master_ds.vid   = arg_block_ds_data->vid;
       ds->master_ds.did   = arg_block_ds_data->did;
       ds->master_ds.fid   = arg_block_ds_data->fid;
@@ -1269,4 +1373,25 @@ iolink_error_t ds_SMI_ParServToDS_req (
    }
 
    return error;
+}
+
+iolink_error_t ds_SMI_DSToParServ_req (
+   iolink_port_t * port,
+   iolink_arg_block_id_t exp_arg_block_id,
+   uint16_t arg_block_len,
+   arg_block_t * arg_block)
+{
+   iolink_job_t * job = iolink_fetch_avail_api_job (port);
+
+   job->smi_req.exp_arg_block_id = exp_arg_block_id;
+   job->smi_req.arg_block_len    = arg_block_len;
+   job->smi_req.arg_block        = arg_block;
+
+   iolink_post_job_with_type_and_callback (
+      port,
+      job,
+      IOLINK_JOB_SMI_DSTO_PARSERV,
+      ds_smi_ds_to_parserv_cb);
+
+   return IOLINK_ERROR_NONE;
 }

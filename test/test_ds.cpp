@@ -81,6 +81,58 @@ static void ds_check_fault (
    EXPECT_EQ (0, mock_iolink_ds_ready_cnt);
 }
 
+static void ds_verify_smi_err (
+   iolink_arg_block_id_t exp_smi_ref_arg_id,
+   iolink_arg_block_id_t exp_smi_exp_arg_id,
+   iolink_smi_errortypes_t exp_errortype,
+   uint8_t exp_smi_cnf_cnt,
+   uint8_t exp_smi_joberror_cnt)
+{
+   EXPECT_EQ (exp_smi_cnf_cnt, mock_iolink_smi_cnf_cnt);
+   EXPECT_EQ (exp_smi_joberror_cnt, mock_iolink_smi_joberror_cnt);
+   EXPECT_EQ (exp_smi_ref_arg_id, mock_iolink_smi_ref_arg_block_id);
+
+   iolink_arg_block_id_t arg_block_id = mock_iolink_smi_arg_block->id;
+   EXPECT_EQ (IOLINK_ARG_BLOCK_ID_JOB_ERROR, arg_block_id);
+
+   arg_block_joberror_t * job_error =
+      (arg_block_joberror_t *)mock_iolink_smi_arg_block;
+   iolink_smi_errortypes_t error          = job_error->error;
+   iolink_arg_block_id_t exp_arg_block_id = job_error->exp_arg_block_id;
+
+   EXPECT_EQ (exp_errortype, error);
+   EXPECT_EQ (exp_smi_exp_arg_id, exp_arg_block_id);
+}
+
+static void ds_verify_smi_ds_data (
+   iolink_arg_block_id_t exp_smi_ref_arg_id,
+   uint16_t exp_len,
+   uint32_t exp_checksum,
+   uint16_t exp_vid,
+   uint32_t exp_did,
+   uint16_t exp_fid,
+   const uint8_t * exp_data,
+   uint16_t exp_data_len)
+{
+   EXPECT_EQ (exp_smi_ref_arg_id, mock_iolink_smi_ref_arg_block_id);
+   iolink_arg_block_id_t arg_block_id =
+      mock_iolink_smi_arg_block->id;
+   EXPECT_EQ (IOLINK_ARG_BLOCK_ID_DS_DATA, arg_block_id);
+   EXPECT_EQ (exp_len, mock_iolink_smi_arg_block_len);
+
+   arg_block_ds_data_t * ds_data =
+      (arg_block_ds_data_t *)mock_iolink_smi_arg_block;
+   EXPECT_EQ (exp_checksum, ds_data->checksum);
+   EXPECT_EQ (exp_vid, ds_data->vid);
+   EXPECT_EQ (exp_did, ds_data->did);
+   EXPECT_EQ (exp_fid, ds_data->fid);
+
+   if (exp_data_len > 0)
+   {
+      EXPECT_TRUE (ArraysMatchN (exp_data, ds_data->ds_data, exp_data_len));
+   }
+}
+
 static void ds_state_0_to_4 (
    iolink_port_t * port,
    uint16_t len,
@@ -1380,4 +1432,247 @@ TEST_F (DSTest, DS_Chk_Cfg_no_ds)
    cfg_list.deviceid = did;
 
    EXPECT_FALSE (DS_Chk_Cfg (port, &cfg_list));
+}
+
+TEST_F (DSTest, SMI_DSToParServ_valid)
+{
+   uint8_t data_store_data[] = {0x10, 0x20, 0x30, 0x40};
+   uint16_t vid              = 123;
+   uint32_t did              = 456;
+   iolink_ds_port_t * ds      = iolink_get_ds_ctx (port);
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      par_serv_to_ds (port, sizeof (data_store_data), data_store_data, vid, did));
+   EXPECT_EQ (1, mock_iolink_smi_cnf_cnt);
+
+   ds->ds_enable = true;
+
+   uint8_t buffer[sizeof (arg_block_ds_data_t) + sizeof (data_store_data)];
+   arg_block_void_t * arg_block_void = (arg_block_void_t *)buffer;
+   memset (buffer, 0, sizeof (buffer));
+   arg_block_void->arg_block.id = IOLINK_ARG_BLOCK_ID_VOID_BLOCK;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_DSToParServ_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DS_DATA,
+         sizeof (buffer),
+         (arg_block_t *)arg_block_void));
+
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   EXPECT_EQ (2, mock_iolink_smi_cnf_cnt);
+   EXPECT_EQ (0, mock_iolink_smi_joberror_cnt);
+
+   ds_verify_smi_ds_data (
+      IOLINK_ARG_BLOCK_ID_VOID_BLOCK,
+      sizeof (arg_block_ds_data_t) + sizeof (data_store_data),
+      0,
+      vid,
+      did,
+      0,
+      data_store_data,
+      sizeof (data_store_data));
+}
+
+TEST_F (DSTest, SMI_DSToParServ_invalid_port)
+{
+   arg_block_void_t arg_block_void;
+   memset (&arg_block_void, 0, sizeof (arg_block_void_t));
+   arg_block_void.arg_block.id = IOLINK_ARG_BLOCK_ID_VOID_BLOCK;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_PORT_NUM_INVALID,
+      SMI_DSToParServ_req (
+         0,
+         IOLINK_ARG_BLOCK_ID_DS_DATA,
+         sizeof (arg_block_void_t),
+         (arg_block_t *)&arg_block_void));
+}
+
+TEST_F (DSTest, SMI_DSToParServ_port_out_of_range)
+{
+   arg_block_void_t arg_block_void;
+   memset (&arg_block_void, 0, sizeof (arg_block_void_t));
+   arg_block_void.arg_block.id = IOLINK_ARG_BLOCK_ID_VOID_BLOCK;
+
+   /* Test fixture has 2 ports, so port 3 is one past the last port */
+   EXPECT_EQ (
+      IOLINK_ERROR_PORT_NUM_INVALID,
+      SMI_DSToParServ_req (
+         3,
+         IOLINK_ARG_BLOCK_ID_DS_DATA,
+         sizeof (arg_block_void_t),
+         (arg_block_t *)&arg_block_void));
+   EXPECT_EQ (NULL, iolink_get_port (m, 3));
+   EXPECT_NE ((iolink_port_t *)NULL, iolink_get_port (m, 2));
+}
+
+TEST_F (DSTest, SMI_DSToParServ_bad_argblock_id)
+{
+   uint8_t buffer[sizeof (arg_block_ds_data_t)];
+   arg_block_void_t * arg_block_void = (arg_block_void_t *)buffer;
+   memset (buffer, 0, sizeof (buffer));
+   arg_block_void->arg_block.id = IOLINK_ARG_BLOCK_ID_MASTERIDENT;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_DSToParServ_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DS_DATA,
+         sizeof (buffer),
+         (arg_block_t *)arg_block_void));
+
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   ds_verify_smi_err (
+      IOLINK_ARG_BLOCK_ID_MASTERIDENT,
+      IOLINK_ARG_BLOCK_ID_DS_DATA,
+      IOLINK_SMI_ERRORTYPE_ARGBLOCK_NOT_SUPPORTED,
+      0,
+      1);
+}
+
+TEST_F (DSTest, SMI_DSToParServ_bad_argblock_len)
+{
+   uint8_t buffer[sizeof (arg_block_void_t)];
+   arg_block_void_t * arg_block_void = (arg_block_void_t *)buffer;
+   memset (buffer, 0, sizeof (buffer));
+   arg_block_void->arg_block.id = IOLINK_ARG_BLOCK_ID_VOID_BLOCK;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_DSToParServ_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DS_DATA,
+         sizeof (buffer) - 1,
+         (arg_block_t *)arg_block_void));
+
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   ds_verify_smi_err (
+      IOLINK_ARG_BLOCK_ID_VOID_BLOCK,
+      IOLINK_ARG_BLOCK_ID_DS_DATA,
+      IOLINK_SMI_ERRORTYPE_ARGBLOCK_LENGTH_INVALID,
+      0,
+      1);
+}
+
+TEST_F (DSTest, SMI_DSToParServ_wrong_exp_argblock_id)
+{
+   uint8_t buffer[sizeof (arg_block_ds_data_t)];
+   arg_block_void_t * arg_block_void = (arg_block_void_t *)buffer;
+   memset (buffer, 0, sizeof (buffer));
+   arg_block_void->arg_block.id = IOLINK_ARG_BLOCK_ID_VOID_BLOCK;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_DSToParServ_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_VOID_BLOCK,
+         sizeof (buffer),
+         (arg_block_t *)arg_block_void));
+
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   ds_verify_smi_err (
+      IOLINK_ARG_BLOCK_ID_VOID_BLOCK,
+      IOLINK_ARG_BLOCK_ID_VOID_BLOCK,
+      IOLINK_SMI_ERRORTYPE_ARGBLOCK_NOT_SUPPORTED,
+      0,
+      1);
+}
+
+TEST_F (DSTest, SMI_DSToParServ_disabled_clears_data)
+{
+   uint8_t data_store_data[] = {0x44, 0x55, 0x66};
+   uint16_t vid              = 77;
+   uint32_t did              = 88;
+   iolink_ds_port_t * ds      = iolink_get_ds_ctx (port);
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      par_serv_to_ds (port, sizeof (data_store_data), data_store_data, vid, did));
+
+   ds->ds_enable = false;
+
+   uint8_t buffer[sizeof (arg_block_ds_data_t)];
+   arg_block_void_t * arg_block_void = (arg_block_void_t *)buffer;
+   memset (buffer, 0, sizeof (buffer));
+   arg_block_void->arg_block.id = IOLINK_ARG_BLOCK_ID_VOID_BLOCK;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_DSToParServ_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DS_DATA,
+         sizeof (buffer),
+         (arg_block_t *)arg_block_void));
+
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   EXPECT_EQ (2, mock_iolink_smi_cnf_cnt);
+   EXPECT_EQ (0, mock_iolink_smi_joberror_cnt);
+
+   ds_verify_smi_ds_data (
+      IOLINK_ARG_BLOCK_ID_VOID_BLOCK,
+      sizeof (arg_block_ds_data_t),
+      0,
+      0,
+      0,
+      0,
+      NULL,
+      0);
+
+   EXPECT_FALSE (ds->master_ds.valid);
+   EXPECT_EQ (0, ds->master_ds.size);
+}
+
+TEST_F (DSTest, SMI_DSToParServ_di_clears_data)
+{
+   uint8_t data_store_data[] = {0x12, 0x34};
+   iolink_port_info_t * port_info = iolink_get_port_info (port);
+   iolink_ds_port_t * ds          = iolink_get_ds_ctx (port);
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      par_serv_to_ds (
+         port,
+         sizeof (data_store_data),
+         data_store_data,
+         0x12,
+         0x123456));
+
+   ds->ds_enable                  = true;
+   port_info->port_status_info    = IOLINK_PORT_STATUS_INFO_DI;
+
+   uint8_t buffer[sizeof (arg_block_ds_data_t)];
+   arg_block_void_t * arg_block_void = (arg_block_void_t *)buffer;
+   memset (buffer, 0, sizeof (buffer));
+   arg_block_void->arg_block.id = IOLINK_ARG_BLOCK_ID_VOID_BLOCK;
+
+   EXPECT_EQ (
+      IOLINK_ERROR_NONE,
+      SMI_DSToParServ_req (
+         iolink_get_portnumber (port),
+         IOLINK_ARG_BLOCK_ID_DS_DATA,
+         sizeof (buffer),
+         (arg_block_t *)arg_block_void));
+
+   mock_iolink_job.callback (&mock_iolink_job);
+
+   ds_verify_smi_ds_data (
+      IOLINK_ARG_BLOCK_ID_VOID_BLOCK,
+      sizeof (arg_block_ds_data_t),
+      0,
+      0,
+      0,
+      0,
+      NULL,
+      0);
+
+   EXPECT_FALSE (ds->master_ds.valid);
+   EXPECT_EQ (0, ds->master_ds.size);
 }

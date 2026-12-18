@@ -290,8 +290,6 @@ static void cm_x_to_dido (
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
 
    if (is_do)
@@ -393,8 +391,6 @@ static void cm_deactive_to_startup (
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.validation_backup = validation;
    port_cfg.configlist.portmode          = mode;
    port_cfg.configlist.iq_behavior       = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
@@ -636,8 +632,7 @@ static void cm_x_to_port_active (
    iolink_cm_state_t exp_state)
 {
    iolink_port_status_info_t exp_status_info = IOLINK_PORT_STATUS_INFO_OP;
-   uint8_t exp_port_quality_info = IOLINK_PORT_QUALITY_INFO_VALID |    // TODO
-                                   IOLINK_PORT_QUALITY_INFO_PDO_VALID; // TODO
+   uint8_t exp_port_quality_info = 0;
    iolink_transmission_rate_t exp_trans_rate = mock_iolink_trans_rate;
    uint8_t exp_port_cycle_time               = mock_iolink_min_cycletime;
    uint8_t exp_revisionid                    = mock_iolink_revisionid;
@@ -758,8 +753,6 @@ static void cm_x_to_deactive (iolink_port_t * port, iolink_cm_state_t exp_state)
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.portmode          = IOLINK_PORTMODE_DEACTIVE;
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
    port_cfg.configlist.iq_behavior       = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
@@ -840,8 +833,6 @@ static void cm_all_portconfiguration (iolink_port_t * port)
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.portmode          = IOLINK_PORTMODE_IOL_AUTO;
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
    port_cfg.configlist.iq_behavior       = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
@@ -1420,8 +1411,6 @@ TEST_F (CMTest, Cm_SMI_PortConfig_unknown_portmode)
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
    port_cfg.configlist.iq_behavior       = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
 
@@ -1496,8 +1485,6 @@ TEST_F (CMTest, Cm_SMI_PortConfig_unknown_validation_backup)
    port_cfg.configlist.port_cycle_time = exp_port_cycle_time;
    port_cfg.configlist.vendorid        = exp_vendorid;
    port_cfg.configlist.deviceid        = exp_deviceid;
-   port_cfg.configlist.in_buffer_len   = 0; // TODO
-   port_cfg.configlist.out_buffer_len  = 0; // TODO
    port_cfg.configlist.iq_behavior     = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
    /* Bad value */
    port_cfg.configlist.validation_backup = (iolink_validation_check_t)189;
@@ -1571,8 +1558,6 @@ TEST_F (CMTest, Cm_SMI_PortConfig_unknown_iq_behavior)
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
 
    port_cfg.configlist.iq_behavior = (iolink_iq_behavior_t)189; /* Bad value */
@@ -1667,8 +1652,6 @@ TEST_F (CMTest, Cm_SMI_PortConfig_bad_argblock)
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
    port_cfg.configlist.iq_behavior       = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
 
@@ -1735,8 +1718,6 @@ TEST_F (CMTest, Cm_SMI_PortConfig_bad_exp_arg_block_id)
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
    port_cfg.configlist.iq_behavior       = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
 
@@ -1802,8 +1783,6 @@ TEST_F (CMTest, Cm_SMI_PortConfig_bad_argblock_len)
    port_cfg.configlist.port_cycle_time   = exp_port_cycle_time;
    port_cfg.configlist.vendorid          = exp_vendorid;
    port_cfg.configlist.deviceid          = exp_deviceid;
-   port_cfg.configlist.in_buffer_len     = 0; // TODO
-   port_cfg.configlist.out_buffer_len    = 0; // TODO
    port_cfg.configlist.validation_backup = IOLINK_VALIDATION_CHECK_NO;
    port_cfg.configlist.iq_behavior       = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;
 
@@ -2023,8 +2002,6 @@ TEST_F (CMTest, Cm_SMI_ReadbackPortConfiguration)
    configlist.port_cycle_time     = exp_port_cycle_time;
    configlist.vendorid            = exp_vendorid;
    configlist.deviceid            = exp_deviceid;
-   configlist.in_buffer_len       = 0; // TODO
-   configlist.out_buffer_len      = 0; // TODO
    configlist.portmode            = IOLINK_PORTMODE_IOL_AUTO;
    configlist.validation_backup   = IOLINK_VALIDATION_CHECK_NO;
    configlist.iq_behavior         = IOLINK_IQ_BEHAVIOR_NO_SUPPORT;

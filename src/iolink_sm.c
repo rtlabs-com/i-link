@@ -33,6 +33,7 @@
 #include "iolink_pl.h" /* PL_SetMode_req */
 #include "iolink_cm.h" /* SM_PortMode_ind */
 #include "iolink_ds.h"
+#include "iolink_mseq_time.h"
 #include "iolink_main.h" /* iolink_fetch_avail_job, iolink_post_job, iolink_get_portnumber */
 #include "osal.h"
 #include "osal_log.h"
@@ -277,7 +278,6 @@ static void set_type_2_V (
    uint8_t pdin,
    uint8_t pdout,
    uint8_t onreqdatalengthpermessage,
-   uint8_t cycbyte,
    iolink_mode_vl_t * valuelist);
 static void set_valuelist (
    iolink_mode_vl_t * valuelist,
@@ -286,43 +286,12 @@ static void set_valuelist (
    uint8_t pdoutputlength,
    uint8_t time,
    iolink_msequencetype_t type);
-static iolink_error_t populate_mode_valuelist (
-   const uint8_t mscapa,
-   const uint8_t revid,
-   const uint8_t pdin,
-   const uint8_t pdout,
-   const uint8_t cycbyte,
-   const bool operate,
-   iolink_mode_vl_t * const valuelist);
-static void populate_preop_mode_valuelist (
-   const uint8_t mscapa,
-   const uint8_t cycbyte,
-   iolink_mode_vl_t * const valuelist);
-static void populate_legacy_operate_mode_valuelist (
-   const uint8_t mscapa,
-   uint8_t pdin,
-   uint8_t pdout,
-   const uint8_t cycbyte,
-   iolink_mode_vl_t * const valuelist);
-static void populate_nonlegacy_operate_mode_valuelist (
-   const uint8_t mscapa,
-   uint8_t pdin,
-   uint8_t pdout,
-   const uint8_t cycbyte,
-   iolink_mode_vl_t * const valuelist);
-static void populate_nonlegacy_operate_mode_valuelist_for_code_0 (
-   const bool pdin_isbytes,
-   const bool pdout_isbytes,
-   const uint8_t pdin,
-   const uint8_t pdout,
-   const uint8_t cycbyte,
-   iolink_mode_vl_t * const valuelist);
-static iolink_error_t populate_valuelist (
+
+static void sm_mode_calculate_mseq (
    uint8_t mscapa,
    uint8_t revid,
    uint8_t pdin,
    uint8_t pdout,
-   uint8_t cycbyte,
    bool operate,
    iolink_mode_vl_t * valuelist);
 
@@ -442,6 +411,38 @@ static iolink_fsm_sm_event_t sm_checkCompV10_21 (
    return sm_DL_Read_req (port, IOL_DIR_PARAMA_VID_1);
 }
 
+/**
+ * Check that the Device's parameters gave a usable OPERATE M-sequence type
+ *
+ * The OPERATE M-sequence type is derived from the Device's M-sequence
+ * Capability, protocol revision and Process Data lengths (Tables A.9 and
+ * A.10). If no permissible M-sequence type matches, the Device is not
+ * compatible with the Master and must not be put in OPERATE.
+ *
+ * @param port        port handle
+ * @return            true if the OPERATE M-sequence type is usable
+ */
+static bool sm_check_operate_mseq (iolink_port_t * port)
+{
+   iolink_sm_port_t * sm = iolink_get_sm_ctx (port);
+
+   if (sm->mode_v1_operate.type != IOLINK_MSEQTYPE_TYPE_NONE)
+   {
+      return true;
+   }
+
+   LOG_ERROR (
+      IOLINK_SM_LOG,
+      "SM (%u): No OPERATE M-sequence type for revision 0x%02X, "
+      "M-sequence capability 0x%02X, PDIn 0x%02X, PDOut 0x%02X\n",
+      iolink_get_portnumber (port),
+      sm->real_paramlist.revisionid,
+      sm->dev_com.mseq_cap,
+      sm->dev_com.pdi,
+      sm->dev_com.pdo);
+   return false;
+}
+
 static void sm_do_check_comp_v10 (iolink_port_t * port)
 {
    iolink_fsm_sm_event_t ret;
@@ -449,7 +450,12 @@ static void sm_do_check_comp_v10 (iolink_port_t * port)
    iolink_smp_parameterlist_t * config_paramlist = &sm->config_paramlist;
    iolink_smp_parameterlist_t * real_paramlist   = &sm->real_paramlist;
 
-   if (
+   if (!sm_check_operate_mseq (port))
+   {
+      ret             = SM_EVENT_V10CompFault; /* T5 */
+      sm->error_event = ret;
+   }
+   else if (
       config_paramlist->cycletime &&
       (config_paramlist->cycletime < real_paramlist->cycletime))
    {
@@ -522,44 +528,108 @@ static iolink_error_t sm_DL_SetMode_req_inactive (iolink_port_t * port)
    return sm_DL_SetMode_req_startup_inactive (port, IOLINK_DLMODE_INACTIVE);
 }
 
+/**
+ * Calculate the OPERATE cycle time
+ *
+ * Starts from the configured cycle time (0 meaning as fast as possible)
+ * and raises it to the slowest of the following limits:
+ *  - the fastest cycle time the M-sequence type in use can achieve
+ *  - the Device's MinCycleTime (B.1.3), if any
+ *  - the Master's hardware/platform minimum cycle time, if any
+ *
+ * @param sm          SM port context
+ * @param mode        OPERATE M-sequence type and Process/On-request Data
+ *                    lengths
+ * @return            cycle time encoded per Table B.3
+ */
+static uint8_t sm_mode_calculate_cycletime (
+   const iolink_sm_port_t * sm,
+   const iolink_mode_vl_t * mode)
+{
+   /* use configured fixed cycle time if set, else 0 (AFAP) */
+   uint8_t cycletime = sm->config_paramlist.cycletime;
+
+   /* limits by the M-sequence type in use */
+   uint8_t mseq_mincycle = iolink_mseq_mincycle (
+      sm->comrate,
+      mode->pdinputlength,
+      mode->pdoutputlength,
+      mode->onreqdatalengthpermessage);
+   if (mseq_mincycle > cycletime)
+   {
+      cycletime = mseq_mincycle;
+   }
+
+   /* limits by device */
+   if (sm->dev_com.mincycle > cycletime)
+   {
+      cycletime = sm->dev_com.mincycle;
+   }
+
+   /* limits by master hardware/platform */
+   if (sm->master_mincycle > cycletime)
+   {
+      cycletime = sm->master_mincycle;
+   }
+
+   return cycletime;
+}
+
+/**
+ * Calculate the PREOPERATE recovery time
+ *
+ * Calculates T_initcyc (A.3.9), the recovery time between acyclic Device
+ * accesses, for the PREOPERATE M-sequence type in use. It is at least the
+ * minimum recovery time of Table A.8, and is raised to the Master's
+ * hardware/platform minimum cycle time, if any.
+ *
+ * @param sm          SM port context
+ * @param mode        PREOPERATE M-sequence type and On-request Data length
+ * @return            recovery time encoded per Table B.3
+ */
+static uint8_t sm_mode_calculate_recoverytime (
+   const iolink_sm_port_t * sm,
+   const iolink_mode_vl_t * mode)
+{
+   uint8_t recoverytime =
+      iolink_mseq_recoverytime (sm->comrate, mode->onreqdatalengthpermessage);
+
+   if (sm->master_mincycle > recoverytime)
+   {
+      recoverytime = sm->master_mincycle;
+   }
+
+   return recoverytime;
+}
+
 static iolink_error_t sm_DL_SetMode_req_preop_op (
    iolink_port_t * port,
    iolink_dl_mode_t mode)
 {
-   iolink_mode_vl_t valuelist;
    iolink_sm_port_t * sm                       = iolink_get_sm_ctx (port);
    iolink_smp_parameterlist_t * real_paramlist = &sm->real_paramlist;
+   iolink_mode_vl_t * valuelist                = (mode == IOLINK_DLMODE_OPERATE)
+                                                     ? &sm->mode_v1_operate
+                                                     : &sm->mode_v1_preoperate;
 
-   set_valuelist (&valuelist, 1, 0, 0, 0, IOLINK_MSEQTYPE_TYPE_0);
-
-   populate_valuelist (
-      sm->dev_com.mseq_cap,
-      real_paramlist->revisionid,
-      sm->dev_com.pdi,
-      sm->dev_com.pdo,
-      real_paramlist->cycletime,
-      (mode == IOLINK_DLMODE_OPERATE),
-      &valuelist);
-
-   if (valuelist.type == IOLINK_MSEQTYPE_TYPE_1_1)
+   if (valuelist->type == IOLINK_MSEQTYPE_TYPE_1_1)
    {
       iolink_ds_port_t * ds = iolink_get_ds_ctx (port);
       // SDCI_TC_0288
       ds->ds_enable = false;
    }
-   else if (valuelist.type == IOLINK_MSEQTYPE_TYPE_NONE)
+   else if (valuelist->type == IOLINK_MSEQTYPE_TYPE_NONE)
    {
+      /* Caught by the compatibility check, never hand it to DL */
       LOG_ERROR (
          IOLINK_SM_LOG,
-         "SM (%u): unknown msg type: pdin: %d, pdout: %d\n, revid: %d, mscapa: %d",
+         "SM (%u): No M-sequence type for DL mode %d, mode not set\n",
          iolink_get_portnumber (port),
-         sm->dev_com.pdi,
-         sm->dev_com.pdo,
-         real_paramlist->revisionid,
-         sm->dev_com.mseq_cap);
+         mode);
+      return IOLINK_ERROR_MODE_INVALID;
    }
 
-   return DL_SetMode_req (port, mode, &valuelist);
+   return DL_SetMode_req (port, mode, valuelist);
 }
 
 static iolink_error_t sm_DL_SetMode_req_preop (iolink_port_t * port)
@@ -618,7 +688,12 @@ static void sm_do_check_comp (iolink_port_t * port)
    iolink_smp_parameterlist_t * config_paramlist = &sm->config_paramlist;
    iolink_smp_parameterlist_t * real_paramlist   = &sm->real_paramlist;
 
-   if (
+   if (!sm_check_operate_mseq (port))
+   {
+      ret             = SM_EVENT_CompFault; /* T7 */
+      sm->error_event = ret;
+   }
+   else if (
       config_paramlist->cycletime &&
       (config_paramlist->cycletime < real_paramlist->cycletime))
    {
@@ -780,7 +855,12 @@ static iolink_fsm_sm_event_t sm_inspectFault (
    {
    case SM_EVENT_V10CompFault: /* T5 */
       SM_PortMode_ind (port, IOLINK_SM_PORTMODE_COMP_FAULT);
-      sm_DL_SetMode_req_operate (port);
+      /* A legacy Device has no PREOPERATE, so stay in STARTUP if there is
+       * no OPERATE M-sequence type to switch to */
+      if (iolink_get_sm_ctx (port)->mode_v1_operate.type != IOLINK_MSEQTYPE_TYPE_NONE)
+      {
+         sm_DL_SetMode_req_operate (port);
+      }
       break;
    case SM_EVENT_RevisionFault: /* T6 */
       SM_PortMode_ind (port, IOLINK_SM_PORTMODE_REVISION_FAULT);
@@ -915,6 +995,30 @@ static void sm_DL_Read_cnf_read_com_param (iolink_job_t * job)
    {
       iolink_sm_port_t * sm                       = iolink_get_sm_ctx (port);
       iolink_smp_parameterlist_t * real_paramlist = &sm->real_paramlist;
+      iolink_mode_vl_t mode;
+
+      sm_mode_calculate_mseq (
+         sm->dev_com.mseq_cap,
+         real_paramlist->revisionid,
+         sm->dev_com.pdi,
+         sm->dev_com.pdo,
+         false,
+         &mode);
+      mode.time = sm_mode_calculate_recoverytime (sm, &mode);
+      sm->mode_v1_preoperate = mode;
+
+      sm_mode_calculate_mseq (
+         sm->dev_com.mseq_cap,
+         real_paramlist->revisionid,
+         sm->dev_com.pdi,
+         sm->dev_com.pdo,
+         true,
+         &mode);
+      mode.time = sm_mode_calculate_cycletime (sm, &mode);
+      sm->mode_v1_operate = mode;
+
+      real_paramlist->cycletime = sm->mode_v1_operate.time;
+
       iolink_sm_event (
          port,
          (real_paramlist->revisionid == IOL_DIR_PARAM_REV_V10)
@@ -1385,10 +1489,7 @@ static void iolink_sm_event (iolink_port_t * port, iolink_fsm_sm_event_t event)
    } while (event != SM_EVENT_NONE);
 }
 
-static void set_type_0_or_type_1_2 (
-   uint8_t operate,
-   uint8_t cycbyte,
-   iolink_mode_vl_t * valuelist)
+static void set_type_0_or_type_1_2 (uint8_t operate, iolink_mode_vl_t * valuelist)
 {
    CC_ASSERT ((operate == 0) || (operate == 1));
 
@@ -1397,7 +1498,7 @@ static void set_type_0_or_type_1_2 (
       operate + 1,
       0,
       0,
-      cycbyte,
+      0,
       (operate == 0) ? IOLINK_MSEQTYPE_TYPE_0 : IOLINK_MSEQTYPE_TYPE_1_2);
 }
 
@@ -1407,7 +1508,6 @@ static void set_type_2_V (
    uint8_t pdin,
    uint8_t pdout,
    uint8_t onreqdatalengthpermessage,
-   uint8_t cycbyte,
    iolink_mode_vl_t * valuelist)
 {
    if ((pdin_isbytes && (pdin != 1)) || (!pdin_isbytes && (pdin < 17)))
@@ -1420,20 +1520,42 @@ static void set_type_2_V (
                                                      : ((pdout + 7) >> 3);
          valuelist->onreqdatalengthpermessage = onreqdatalengthpermessage;
          valuelist->type                      = IOLINK_MSEQTYPE_TYPE_2_V;
-         valuelist->time                      = cycbyte;
+         valuelist->time                      = 0;
       }
    }
 }
 
-static iolink_error_t populate_valuelist (
+/**
+ * Determine the M-sequence type for PREOPERATE or OPERATE mode
+ *
+ * Determines the M-sequence type (and its Process/On-request Data lengths)
+ * to use for the given mode, per Tables A.7 to A.10, based on the Device's
+ * M-sequence Capability, protocol revision, and Process Data lengths.
+ * Does not calculate valuelist->time; the caller is expected to set the cycle
+ * time separately.
+ *
+ * If the Device's parameters match no permissible M-sequence type, the
+ * M-sequence type is set to IOLINK_MSEQTYPE_TYPE_NONE and all lengths are
+ * zero. The compatibility check treats this as a compatibility fault, see
+ * sm_check_operate_mseq().
+ *
+ * @param mscapa      Device's M-sequence Capability
+ * @param revid       Device's protocol revision
+ * @param pdin        Device's Process Data In length
+ * @param pdout       Device's Process Data Out length
+ * @param operate     true for OPERATE mode, false for PREOPERATE mode
+ * @param valuelist   output: M-sequence type and Process/On-request Data
+ *                    lengths
+ */
+static void sm_mode_calculate_mseq (
    uint8_t mscapa,
    uint8_t revid,
    uint8_t pdin,
    uint8_t pdout,
-   uint8_t cycbyte,
    bool operate,
    iolink_mode_vl_t * valuelist)
 {
+   memset (valuelist, 0, sizeof (*valuelist));
    valuelist->type = IOLINK_MSEQTYPE_TYPE_NONE;
 
    if (!operate)
@@ -1442,7 +1564,7 @@ static iolink_error_t populate_valuelist (
 
       if (preop_m < 2)
       {
-         set_type_0_or_type_1_2 (preop_m, cycbyte, valuelist);
+         set_type_0_or_type_1_2 (preop_m, valuelist);
       }
       else
       {
@@ -1451,7 +1573,7 @@ static iolink_error_t populate_valuelist (
             (preop_m == 2) ? 8 : 32,
             0,
             0,
-            cycbyte,
+            0,
             IOLINK_MSEQTYPE_TYPE_1_V);
       }
    }
@@ -1469,14 +1591,14 @@ static iolink_error_t populate_valuelist (
       {
          if ((pdin == 0) && (pdout == 0))
          {
-            set_type_0_or_type_1_2 (oper_m, cycbyte, valuelist);
+            set_type_0_or_type_1_2 (oper_m, valuelist);
          }
          else
          {
             if ((pdin_isbytes || pdout_isbytes) && ((pdin >= 3) || (pdout >= 3)))
             {
                // SDCI_TC_0286
-               set_valuelist (valuelist, 2, 0, 0, cycbyte, IOLINK_MSEQTYPE_TYPE_1_1);
+               set_valuelist (valuelist, 2, 0, 0, 0, IOLINK_MSEQTYPE_TYPE_1_1);
             }
             else
             {
@@ -1489,7 +1611,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         1,
                         0,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_1);
                   }
                   else if ((pdin >= 9) && (pdin <= 16))
@@ -1499,7 +1621,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         2,
                         0,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_2);
                   }
                }
@@ -1512,7 +1634,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         0,
                         1,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_3);
                   }
                   else if ((pdout >= 9) && (pdout <= 16))
@@ -1522,7 +1644,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         0,
                         2,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_4);
                   }
                }
@@ -1533,7 +1655,7 @@ static iolink_error_t populate_valuelist (
                      1,
                      1,
                      1,
-                     cycbyte,
+                     0,
                      IOLINK_MSEQTYPE_TYPE_2_5);
                }
                else if ((pdin == 16) && (pdout == 16))  /* Not in spec for legacy devices, exist in the wild */
@@ -1543,7 +1665,7 @@ static iolink_error_t populate_valuelist (
                      1,
                      2,
                      2,
-                     cycbyte,
+                     0,
                      IOLINK_MSEQTYPE_TYPE_2_6);
                }
             }
@@ -1556,7 +1678,7 @@ static iolink_error_t populate_valuelist (
          case 0:
             if ((pdin == 0) && (pdout == 0))
             {
-               set_valuelist (valuelist, 1, 0, 0, cycbyte, IOLINK_MSEQTYPE_TYPE_0);
+               set_valuelist (valuelist, 1, 0, 0, 0, IOLINK_MSEQTYPE_TYPE_0);
             }
             else if (!pdin_isbytes && !pdout_isbytes)
             {
@@ -1569,7 +1691,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         1,
                         0,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_1);
                   }
                   else if ((pdin >= 9) && (pdin <= 16))
@@ -1579,7 +1701,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         2,
                         0,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_2);
                   }
                }
@@ -1594,7 +1716,7 @@ static iolink_error_t populate_valuelist (
                            1,
                            0,
                            1,
-                           cycbyte,
+                           0,
                            IOLINK_MSEQTYPE_TYPE_2_3);
                      }
                      else if ((pdout >= 9) && (pdout <= 16))
@@ -1604,7 +1726,7 @@ static iolink_error_t populate_valuelist (
                            1,
                            0,
                            2,
-                           cycbyte,
+                           0,
                            IOLINK_MSEQTYPE_TYPE_2_4);
                      }
                   }
@@ -1615,7 +1737,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         1,
                         1,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_5);
                   }
                   else if (
@@ -1629,7 +1751,7 @@ static iolink_error_t populate_valuelist (
                         1,
                         (pdin >= 9) ? 2 : 1,
                         (pdout >= 9) ? 2 : 1,
-                        cycbyte,
+                        0,
                         IOLINK_MSEQTYPE_TYPE_2_V);
                   }
                }
@@ -1637,13 +1759,13 @@ static iolink_error_t populate_valuelist (
             else
             {
                // SDCI_TC_0173
-               set_valuelist (valuelist, 2, 0, 0, cycbyte, IOLINK_MSEQTYPE_TYPE_1_1);
+               set_valuelist (valuelist, 2, 0, 0, 0, IOLINK_MSEQTYPE_TYPE_1_1);
             }
             break;
          case 1:
             if ((pdin == 0) && (pdout == 0))
             {
-               set_valuelist (valuelist, 2, 0, 0, cycbyte, IOLINK_MSEQTYPE_TYPE_1_2);
+               set_valuelist (valuelist, 2, 0, 0, 0, IOLINK_MSEQTYPE_TYPE_1_2);
             }
             break;
          case 4:
@@ -1656,7 +1778,7 @@ static iolink_error_t populate_valuelist (
                      1,
                      pdin + 1,
                      pdout + 1,
-                     cycbyte,
+                     0,
                      IOLINK_MSEQTYPE_TYPE_2_V);
                }
             }
@@ -1668,7 +1790,6 @@ static iolink_error_t populate_valuelist (
                   pdin,
                   pdout,
                   1,
-                  cycbyte,
                   valuelist);
             }
             break;
@@ -1686,7 +1807,6 @@ static iolink_error_t populate_valuelist (
                   pdin,
                   pdout,
                   onreqdatalength,
-                  cycbyte,
                   valuelist);
             }
             else if (oper_m != 5)
@@ -1696,7 +1816,7 @@ static iolink_error_t populate_valuelist (
                   onreqdatalength,
                   0,
                   0,
-                  cycbyte,
+                  0,
                   IOLINK_MSEQTYPE_TYPE_1_V);
             }
          }
@@ -1704,10 +1824,6 @@ static iolink_error_t populate_valuelist (
          }
       }
    }
-
-   return (valuelist->type == IOLINK_MSEQTYPE_TYPE_NONE)
-             ? IOLINK_ERROR_INCORRECT_DATA
-             : IOLINK_ERROR_NONE;
 }
 
 /* SM job callback functions */
@@ -2052,32 +2168,6 @@ static void sm_DL_Read_cnf_cb (iolink_job_t * job)
    switch (addr)
    {
    case IOL_DIR_PARAMA_MIN_CYCL:
-   {
-#define MIN_CYCL_TIME_1   92
-#define MIN_CYCL_TIME_2_3 79
-#define FOUR_MS           40
-#define MIN_CYCL_TIME_32MS 0x80
-
-      uint8_t mincycletime = (sm->comrate == IOLINK_MHMODE_COM1)
-                                ? MIN_CYCL_TIME_1
-                                : MIN_CYCL_TIME_2_3;
-
-      uint8_t new_cycletime     = (value < mincycletime) ? mincycletime : value;
-
-#ifdef ILINK_USB_MODE_ENABLE
-      if (new_cycletime < MIN_CYCL_TIME_32MS)
-      {
-         new_cycletime = MIN_CYCL_TIME_32MS;
-         LOG_DEBUG (
-            IOLINK_SM_LOG,
-            "SM (%u): reducing cycle time to %x due to slow os/interface\n",
-            iolink_get_portnumber (port),
-            new_cycletime);
-      }
-#endif
-
-      real_paramlist->cycletime = new_cycletime;
-   }
       sm->dev_com.mincycle = value;
       break;
    case IOL_DIR_PARAMA_MSEQ_CAP:
@@ -2214,12 +2304,13 @@ static void sm_DL_Write_Devmode_cnf (iolink_job_t * job)
 }
 
 /* Stack internal API */
-void iolink_sm_init (iolink_port_t * port)
+void iolink_sm_init (iolink_port_t * port, uint8_t mincycle)
 {
    iolink_sm_port_t * sm = iolink_get_sm_ctx (port);
 
    sm->state   = SM_STATE_PortInactive;
    sm->dl_addr = IOL_DIR_PARAMA_DUMMY_WURQ;
+   sm->master_mincycle = mincycle;
 }
 
 iolink_error_t SM_Operate (iolink_port_t * port)

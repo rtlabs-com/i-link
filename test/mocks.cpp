@@ -28,6 +28,9 @@
 uint8_t mock_iolink_revisionid                    = IOL_DIR_PARAM_REV_V11;
 uint8_t mock_iolink_master_cycletime              = 0;
 uint8_t mock_iolink_min_cycletime                 = 79;
+uint8_t mock_iolink_mseq_cap                      = 0;
+uint8_t mock_iolink_pdi                           = 0;
+uint8_t mock_iolink_pdo                           = 0;
 uint16_t mock_iolink_vendorid                     = 1171;
 uint32_t mock_iolink_deviceid                     = 0x112345;
 uint16_t mock_iolink_functionid                   = 0x999A;
@@ -71,6 +74,7 @@ uint8_t mock_iolink_pd_start_cnt                      = 0;
 uint8_t mock_iolink_pd_stop_cnt                       = 0;
 diag_entry_t mock_iolink_al_events[6];
 iolink_sm_portmode_t mock_iolink_sm_portmode = IOLINK_SM_PORTMODE_INACTIVE;
+uint8_t mock_iolink_dl_setmode_operate_cnt   = 0;
 iolink_smi_errortypes_t mock_iolink_al_read_errortype = IOLINK_SMI_ERRORTYPE_NONE;
 iolink_smi_errortypes_t mock_iolink_al_write_errortype =
    IOLINK_SMI_ERRORTYPE_NONE;
@@ -130,16 +134,16 @@ iolink_error_t mock_DL_Read_req (iolink_port_t * port, uint8_t address)
       data = mock_iolink_min_cycletime;
       break;
    case IOL_DIR_PARAMA_MSEQ_CAP:
-      data = 0;
+      data = mock_iolink_mseq_cap;
       break;
    case IOL_DIR_PARAMA_REV_ID:
       data = mock_iolink_revisionid;
       break;
    case IOL_DIR_PARAMA_PDI:
-      data = 0;
+      data = mock_iolink_pdi;
       break;
    case IOL_DIR_PARAMA_PDO:
-      data = 0;
+      data = mock_iolink_pdo;
       break;
    case IOL_DIR_PARAMA_VID_1:
       data = mock_iolink_vendorid >> 8;
@@ -189,6 +193,7 @@ iolink_error_t mock_DL_SetMode_req (
    case IOLINK_DLMODE_PREOPERATE:
       break;
    case IOLINK_DLMODE_OPERATE:
+      mock_iolink_dl_setmode_operate_cnt++;
       break;
    }
    return IOLINK_ERROR_NONE;
